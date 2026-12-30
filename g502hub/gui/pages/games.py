@@ -16,8 +16,8 @@ from ...rules import LIGHTING, TRIGGERS, Rule
 from .. import i18n, labels, system, theme
 from ..chrome import Menu
 from ..rules_engine import GRACE_MAX_S
-from ..widgets import (ActionList, ColorPicker, Dropdown, ElideButton, SliderRow, Switch, Switcher, heading,
-                       muted)
+from ..widgets import (ActionList, ColorPicker, Dropdown, ElideButton, SliderRow, Switch, Switcher, clear_layout,
+                       heading, muted)
 from . import Page
 
 PIXMAPS = "/usr/share/pixmaps"  # where a program without an icon in the theme puts its picture
@@ -407,10 +407,7 @@ class GamesPage(Page):
         m.addAction(self.tr("Blank rule"), lambda: self.edit(Rule(self.tr("New rule"), "media", ""), new=True))
 
     def _show_rules(self):
-        while self.rule_list.count():
-            item = self.rule_list.takeAt(0)
-            if item.widget():
-                item.widget().deleteLater()
+        clear_layout(self.rule_list)
         names = self._game_names()
         active = self.engine.active.id if self.engine.active else None
         for rule in self.engine.rules:
@@ -884,11 +881,9 @@ class GamesPage(Page):
     @staticmethod
     def _put(box, widget):
         """A list in its place in the page, instead of the one that was there."""
-        while box.count():
-            old = box.takeAt(0).widget()
-            if old is not None:
-                old.hide()
-                old.deleteLater()
+        if box.count():
+            box.itemAt(0).widget().hide()
+        clear_layout(box)
         if widget is not None:
             box.addWidget(widget)
 
