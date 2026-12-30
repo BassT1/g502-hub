@@ -1,12 +1,14 @@
 """Color maths for the live lighting effects: screen sampling, audio, waves.
 
 Colors are (r, g, b) floats in 0..1; `to_rgb8` converts for the mouse.
+
+numpy is imported by the functions that work on pictures, here and in the window's code, not at the top:
+loading it takes some 40 ms and 10 MB and starts a dozen threads, and an app that sits in the tray with no
+live effect on never needs it.
 """
 
 import colorsys
 from math import cos, pi
-
-import numpy as np
 
 # Screen areas as (x, y, w, h) fractions of the screen
 AREAS = {
@@ -27,7 +29,7 @@ def region(frame, area):
     x, y, aw, ah = AREAS[area]
     x0, y0 = int(x * w), int(y * h)
     x1, y1 = max(int((x + aw) * w), x0 + 1), max(int((y + ah) * h), y0 + 1)
-    return frame[y0:y1, x0:x1].reshape(-1, 3).astype(np.float32) / 255
+    return frame[y0:y1, x0:x1].reshape(-1, 3).astype("float32") / 255
 
 
 def sample(frame, area="screen", vivid=True):
@@ -37,6 +39,7 @@ def sample(frame, area="screen", vivid=True):
     film's colored light wins over dark or grey surroundings, while the
     brightness still follows the scene so dark scenes stay dim.
     """
+    import numpy as np
     px = region(frame, area)
     if not vivid:
         return tuple(float(c) for c in px.mean(0))
@@ -54,6 +57,7 @@ def sample(frame, area="screen", vivid=True):
 
 def _hues(px):
     """Hue 0..1, saturation and value of an (n, 3) float array."""
+    import numpy as np
     mx, mn = px.max(1), px.min(1)
     c = mx - mn
     r, g, b = px.T
@@ -73,6 +77,7 @@ def palette(frame, n=2, bins=36):
 
     For cover-art lighting. Grey art gives white; fewer distinct hues than n repeat the first.
     """
+    import numpy as np
     px = frame.reshape(-1, 3).astype(np.float32) / 255
     hue, sat, val = _hues(px)
     weight = sat ** 2 * val

@@ -188,6 +188,11 @@ class MouseView(QWidget):
         self._timer.stop()
         super().hideEvent(event)
 
+    def release(self):
+        """Give back the photo and its floor at the view's size: they're drawn again when next painted."""
+        self._photo = self._photo_key = None
+        self._backdrop = self._backdrop_key = None
+
     def mouseMoveEvent(self, e):
         key = self._hit(e.position())
         if key != self.hovered:

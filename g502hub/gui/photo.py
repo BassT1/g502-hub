@@ -11,7 +11,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-import numpy as np
 from PySide6.QtCore import QT_TRANSLATE_NOOP, QCoreApplication, QObject, QPointF, QRect, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen, QRadialGradient
 
@@ -215,6 +214,9 @@ class PhotoSkin:
 
         Only the LED areas are worked on (a few % of the photo): elsewhere the base is the photo.
         """
+        if not self.photo.leds:
+            return image.copy(), {}  # nothing to split: the photo as it is
+        import numpy as np  # here, not at the top: see lightfx
         w, h = image.width(), image.height()
         px = np.frombuffer(image.constBits(), np.uint8).reshape(h, image.bytesPerLine() // 4, 4)[:, :w]
         base = px.copy()

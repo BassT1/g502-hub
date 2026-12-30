@@ -9,8 +9,8 @@ import re
 from functools import cache
 from pathlib import Path
 
-from PySide6.QtCore import (QCoreApplication, QEasingCurve, QPoint, QPointF, QPropertyAnimation, QRectF, QSize,
-                            Qt, Signal)
+from PySide6.QtCore import (QCoreApplication, QEasingCurve, QEvent, QPoint, QPointF, QPropertyAnimation, QRectF,
+                            QSize, Qt, Signal)
 from PySide6.QtGui import (QColor, QFont, QFontMetrics, QGuiApplication, QIcon, QLinearGradient, QPainter, QPainterPath,
                            QPen, QPixmap, QPolygonF, QRadialGradient)
 from PySide6.QtWidgets import QAbstractButton, QMenu, QWidget, QWidgetAction
@@ -678,12 +678,34 @@ class _Caption(Flip, QWidget):
 
 
 class Menu(QMenu):
-    """A rounded popup with rich rows: dots, second lines, checks."""
+    """A rounded popup with rich rows: dots, second lines, checks.
+
+    Built each time it's asked for and shown once: when it closes it deletes itself, with its rows and its
+    window. Its parent would keep every one opened until the app quits, each with a window's buffers
+    (megabytes on a large screen). A menu that stays, on a button or in the tray, is a plain QMenu.
+    """
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setWindowFlags(self.windowFlags() | Qt.WindowType.FramelessWindowHint | Qt.WindowType.NoDropShadowWindowHint)
+        # On close(), which every way of closing a menu ends in, and once the click is over. Not from its hide
+        # event: asked for in there, Qt would delete the menu inside a dialog that the clicked row opens.
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+
+    def event(self, e):
+        if e.type() == QEvent.Type.DeferredDelete:
+            # What its rows do refers to the widget the menu belongs to, and can be all that still holds it (a
+            # card taken out of its page meanwhile). Let go while the menu is being deleted, that widget would
+            # go right then and delete its children: the menu, a second time. So hold on to it, and to what it
+            # is in, until the menu is gone.
+            kin = [self.parent()]
+            while kin[-1] is not None:
+                kin.append(kin[-1].parent())
+            gone = super().event(e)
+            del kin
+            return gone
+        return super().event(e)
 
     def caption(self, text):
         a = QWidgetAction(self)
@@ -833,6 +855,10 @@ class Backdrop(QWidget):
             p.end()
             self._cache, self._key = pix, key
         return self._cache
+
+    def release(self):
+        """Give the picture back, which is as large as the window: it's drawn again when next painted."""
+        self._cache = self._key = None
 
     def resizeEvent(self, e):
         super().resizeEvent(e)

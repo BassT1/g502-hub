@@ -4,7 +4,6 @@ import html
 from functools import lru_cache
 from math import atan2, cos, hypot, pi, sin
 
-import numpy as np
 from PySide6.QtCore import QPointF, QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QConicalGradient, QFont, QFontMetrics, QImage, QLinearGradient, QPainter, QPen
 from PySide6.QtGui import Qt as GuiQt
@@ -342,6 +341,7 @@ class _HueSatWheel(QWidget):
     @staticmethod
     @lru_cache(maxsize=4)  # each color picker shows the same wheel: draw it once (QImage is shared, read-only)
     def _render(size, dpr=2):
+        import numpy as np  # here, not at the top: see lightfx
         n = size * dpr
         y, x = np.mgrid[0:n, 0:n].astype(np.float32)
         c = (n - 1) / 2

@@ -9,7 +9,6 @@ the user turned on, the lighting saved on the mouse.
 
 import time
 
-import numpy as np
 from PySide6.QtCore import QCoreApplication, QObject, Qt, QTimer, QUrl, Signal, QT_TRANSLATE_NOOP
 from PySide6.QtGui import QColor, QImage
 
@@ -55,6 +54,7 @@ def art_palette(image):
         return None
     image = image.scaled(96, 54, Qt.AspectRatioMode.IgnoreAspectRatio,
                          Qt.TransformationMode.SmoothTransformation).convertToFormat(QImage.Format.Format_RGB888)
+    import numpy as np  # here, not at the top: see lightfx
     rows = np.frombuffer(image.constBits(), np.uint8).reshape(image.height(), image.bytesPerLine())
     frame = rows[:, :image.width() * 3].reshape(image.height(), image.width(), 3)
     main, second = lightfx.palette(frame, 2)
