@@ -302,7 +302,8 @@ def test_the_tray_menu_stays(app, monkeypatch):
 def test_a_buttons_own_menu_stays(app):
     from g502hub.gui.pages import games, profiles
     card = profiles.SlotCard(MagicMock(), 2)
-    engine = MagicMock(seen_media=["A song"], seen_apps=["firefox"], rules=[], error=None, context=None, active=None)
+    engine = MagicMock(seen_media=["A song"], seen_apps=["firefox"], rules=[], error=None, context=None, active=None,
+                       grace_s=1.0)  # the wait slider reads it
     engine.watcher.errors, engine.watcher.only_on_plasma, engine.watcher.no_dbus_fast = {}, False, False
     page = games.GamesPage(MagicMock(connected=True, zones=[1, 2], profiles=[MagicMock()] * 5), MagicMock(), MagicMock(), engine)
     for button in (card.more, page.add_btn):
