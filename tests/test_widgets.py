@@ -50,6 +50,46 @@ def test_a_button_shortens_its_label_rather_than_its_panel(app):
     b.close()
 
 
+def test_a_button_with_an_icon_shortens_its_label_to_the_room_beside_the_icon(app):
+    from PySide6.QtGui import QIcon
+    from PySide6.QtWidgets import QStyle, QStyleOptionButton
+    from g502hub.gui import theme
+    b = ElideButton("")
+    b.setStyleSheet(theme.STYLESHEET)  # the padding and the font the window has
+    b.setIcon(theme.icon("crosshair"))
+    b.show()
+    icon = b.iconSize().width() + 4  # the icon and the gap the style puts after it
+    assert icon >= 16
+
+    def room():
+        opt = QStyleOptionButton()
+        b.initStyleOption(opt)
+        return b.style().subElementRect(QStyle.SubElement.SE_PushButtonContents, opt, b).width()
+
+    def shown(text, width=184):  # 184 px: one of two side by side in the panel
+        b.setText(text)
+        b.resize(width, 34)
+        app.processEvents()
+        return QPushButton.text(b)
+
+    def fits():
+        return b.fontMetrics().horizontalAdvance(QPushButton.text(b)) + icon <= room()
+
+    assert shown("Click a window…") == "Click a window…" and fits() and b.toolTip() == ""
+    long = "Nach einer Datei suchen und sie auswählen…"
+    cut = shown(long)
+    assert cut.endswith("…") and cut != long and fits() and b.toolTip() == long
+    # A label that would fit without the icon, but not beside it: cut too, and whole in the tooltip
+    close = next(text for text in ("Fenster anklicken" + "n" * n + "…" for n in range(60))
+                 if room() - icon < b.fontMetrics().horizontalAdvance(text) <= room())
+    cut = shown(close)
+    assert cut.endswith("…") and cut != close and fits() and b.toolTip() == close
+    assert shown(close, 184 + icon) == close and fits() and b.toolTip() == ""  # with the room for both: whole
+    b.setIcon(QIcon())  # without an icon the label has it all
+    assert shown(close) == close and b.toolTip() == ""
+    b.close()
+
+
 def test_f13_to_f24_can_be_put_on_a_button(app):
     """They're on no keyboard to press them on, so the Keys page lists them (#25)."""
     profile = SimpleNamespace(buttons=[MouseButton(1 << i) for i in range(5)] + [Disabled()] * 6,

@@ -198,6 +198,7 @@ class ElideButton(QPushButton):
     translation) ends in "…", with the whole text in its tooltip."""
 
     MIN_WIDTH = 56
+    ICON_GAP = 4  # between a button's icon and its label, as Qt's styles draw it
 
     def __init__(self, text="", parent=None):
         super().__init__(text, parent)
@@ -231,6 +232,8 @@ class ElideButton(QPushButton):
         self.initStyleOption(opt)
         # The room the style leaves for the label (the stylesheet's padding and border taken off)
         room = self.style().subElementRect(QStyle.SubElement.SE_PushButtonContents, opt, self).width()
+        if not self.icon().isNull():
+            room -= self.iconSize().width() + self.ICON_GAP  # the icon stands in that room too
         shown = self.fontMetrics().elidedText(self._full, Qt.TextElideMode.ElideRight, max(room, 10))
         if shown != super().text():
             super().setText(shown)
