@@ -381,4 +381,7 @@ class SettingsPage(Page):
         self.access.setText(message)
         if ok:
             self.fix_btn.hide()
-            self.state.load()
+            if self.state.connected:  # one that's been read stays as it is, on its computer profile
+                self.refresh()
+            else:
+                self.state.load()

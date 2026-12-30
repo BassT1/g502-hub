@@ -659,6 +659,51 @@ def test_turning_one_on_and_going_back(rig):
     assert dev.sectors == before and dev.writes == writes  # the memory never changed
 
 
+@pytest.mark.parametrize("where", ["window", "settings"])
+def test_installing_the_rule_leaves_a_mouse_that_was_read_alone(rig, where, monkeypatch, tmp_path):
+    """Both "Allow access" buttons are offered whenever the app's own rule file is missing, also while
+    another rule opens the mouse. The password was typed when the mouse had been read, and reading it all
+    again took it off its computer profile for three seconds (a G502 X PLUS, 30 Dec 2026)."""
+    from unittest.mock import MagicMock
+
+    from PySide6.QtWidgets import QLabel, QPushButton
+
+    from g502hub.gui import app, system
+    from g502hub.gui.pages.settings import SettingsPage
+    rule = tmp_path / "70-g502-hub.rules"
+    monkeypatch.setattr(system, "UDEV_RULE_PATH", str(rule))
+    monkeypatch.setattr(system, "PACKAGED_RULE_PATH", str(tmp_path / "none"))
+    for scan in ("_show_games", "_show_bridge"):  # they look for Steam
+        monkeypatch.setattr(SettingsPage, scan, lambda self: None)
+    s, dev = rig.state, rig.dev
+    if where == "window":
+        page = SimpleNamespace(state=s, placeholder=SimpleNamespace(fix=QPushButton(), detail=QLabel()))
+        fixed = app.MainWindow._permissions_fixed
+    else:
+        page, fixed = SettingsPage(s, MagicMock(), MagicMock()), SettingsPage._fixed
+        page.refresh()
+        assert not page.fix_btn.isHidden()
+    key = rig.add("Elden Ring", {G4: Key(1, A)})
+    rig.turn_on(key)
+    sent, reads, load = len(dev.log), [], s.load
+    monkeypatch.setattr(s, "load", lambda: (reads.append(s.connected), load()))
+    rule.write_text(system.UDEV_RULE)
+    fixed(page, True, "Access granted.")
+    rig.settle()
+    assert reads == [] and dev.log[sent:] == []  # not one request: it never left host mode
+    assert (dev.mode, s.active_key) == (MODE_HOST, key)
+    if where == "settings":  # the card says so at once, without the read that used to bring it up to date
+        assert page.fix_btn.isHidden() and "without root" in page.access.text()
+    # One that couldn't be opened is looked for right away, rather than at the next try
+    dev.gone = True
+    s._polled(None, OSError(19, "No such device"))
+    assert not s.connected
+    dev.gone = False
+    fixed(page, True, "Access granted.")
+    rig.settle(lambda: s.computer_id == key)
+    assert reads == [False] and dev.mode == MODE_HOST
+
+
 def test_the_shortest_tap_and_the_longest_hold_both_count(rig):
     rig.turn_on(rig.add(buttons={G4: Key(0, A), G5: MouseButton(3)}))
     w = rig.pipes[-1][1]

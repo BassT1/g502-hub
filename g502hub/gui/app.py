@@ -884,7 +884,8 @@ class MainWindow(QMainWindow):
         self.placeholder.detail.setText(message)
         if ok:
             self.placeholder.fix.hide()
-            self.state.load()
+            if not self.state.connected:  # one that's been read stays as it is, on its computer profile
+                self.state.load()
 
     # ------------------------------------------------------------ tray
 
