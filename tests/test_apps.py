@@ -208,6 +208,15 @@ def test_exec_arguments(line, args):
     ("flatpak run org.example.Tool", ("flatpak", "", "")),
     ("steam steam://rungameid/123", ("steam", "", "123")),
     ("env SOME=1 /usr/bin/steam -silent steam://rungameid/4000 %U", ("/usr/bin/steam", "", "4000")),
+    # a non-Steam game added to Steam: the shortcut's id, from the top half of the 64-bit number Steam writes
+    ("steam steam://rungameid/11651590501294931968", ("steam", "", "2712847316")),
+    ("steam steam://rungameid/4294967296", ("steam", "", "1")),
+    ("steam steam://rungameid/4294967295", ("steam", "", "4294967295")),
+    ("steam steam://rungameid/000730", ("steam", "", "730")),  # as a running game's id reads
+    ("steam steam://rungameid/0", ("steam", "", "")),  # no game has these: Steam, given something to open
+    ("steam steam://rungameid/99999999999999999999", ("steam", "", "")),
+    ("steam steam://rungameid/" + "9" * 5000, ("steam", "", "")),
+    ("steam steam://rungameid/\uff17\uff13\uff10", ("steam", "", "")),  # digits, but not the ones an id has
     ("steam %U", ("steam", "steam", "")),  # Steam itself
     ("python3 /opt/tool/main.py", ("python3", "", "")),
     ("/usr/bin/python3.14 -m tool", ("/usr/bin/python3.14", "", "")),
@@ -359,6 +368,27 @@ def test_pick(installed, folder, env):
     game = apps.pick(next(a for a in apps.scan([folder], env) if a.id == "cs2"), seen=["steam_app_730"])
     assert (game.kind, game.value, game.also, game.name) == (GAME, "730", (), "Counter-Strike 2")
     assert apps.pick(apps.App("", "Nothing")).kind == NONE
+
+
+def test_a_non_steam_games_shortcut_gives_the_id_its_running_game_has(folder, env):
+    from g502hub import context
+    from g502hub.rules import Rule
+    game_id = (2712847316 << 32) | 0x02000000  # what Steam writes in the shortcut it puts on the desktop
+    desktop(folder / "My Emulator.desktop", Name="My Emulator", Exec=f"steam steam://rungameid/{game_id}")
+    desktop(folder / "cs2.desktop", Name="Counter-Strike 2", Exec="steam steam://rungameid/730")
+    emulator, cs2 = sorted(apps.scan([folder], env), key=lambda a: a.id)
+    running, is_shortcut = context.parse_environ(b"SteamAppId=0\0SteamGameId=%d\0" % game_id)
+    assert is_shortcut and emulator.steam_appid == str(running) == "2712847316" and emulator.steam_shortcut
+    assert emulator.classes == ()  # Proton doesn't call its window by this id
+    found = apps.pick(emulator, seen=["steam_app_2712847316"])
+    assert (found.kind, found.value, found.also, found.name) == (GAME, "2712847316", (), "My Emulator")
+    front = context.Context(app="steam_app_default", title="", pid=None, media=(), game=context.Game(
+        appid=running, name="My Emulator", pid=1, art=None))
+    assert Rule("My Emulator", "game", found.value).matches(front)
+    assert apps.from_file([], folder / "My Emulator.desktop", env).value == "2712847316"  # browsed for, too
+    assert (cs2.steam_appid, cs2.steam_shortcut, cs2.classes) == ("730", False, ("steam_app_730",))
+    assert apps.for_class([emulator, cs2], "steam_app_2712847316") is None
+    assert apps.for_class([emulator, cs2], "steam_app_730") is cs2
 
 
 def test_for_class(folder, env):

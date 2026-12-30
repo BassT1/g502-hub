@@ -537,6 +537,25 @@ def test_a_steam_game_chosen_as_a_program_becomes_a_game_rule(app, monkeypatch):
     assert (rule.name, rule.trigger, rule.value, rule.also) == ("Dota 2", "game", "570", [])
 
 
+def test_a_non_steam_games_shortcut_becomes_a_rule_for_that_game(app, monkeypatch, tmp_path):
+    page, engine = picker(monkeypatch)
+    shortcut = tmp_path / "Desktop/My Emulator.desktop"  # as Steam writes it for a game that isn't its own
+    shortcut.parent.mkdir()
+    shortcut.write_text("[Desktop Entry]\nType=Application\nName=My Emulator\n"
+                        "Exec=steam steam://rungameid/11651590501294931968\n")
+    browse(monkeypatch, page, shortcut)
+    assert page.pages.currentIndex() == 1 and page.trigger.value() == "game"
+    assert (page.game_box.currentData(), page.game_box.currentText()) == ("2712847316", "My Emulator")
+    assert page.value_hint.text() == "My Emulator is a Steam game. The rule now watches for the game."
+    page._save()
+    rule = engine.add.call_args.args[0]
+    running = context.parse_environ(b"SteamAppId=0\0SteamGameId=11651590501294931968\0")  # the game, started
+    assert running == (2712847316, True)
+    game = context.Game(appid=running[0], name="My Emulator", pid=1, art=None)
+    assert (rule.trigger, rule.value) == ("game", "2712847316")
+    assert rule.matches(context.Context(app="steam_app_default", title="", pid=None, game=game, media=()))
+
+
 def test_browsing_for_a_windows_program_says_it_fits_wine_only(app, monkeypatch, tmp_path):
     page, engine = picker(monkeypatch)
     assert page.browse_btn.text() == "Browse for a file…"

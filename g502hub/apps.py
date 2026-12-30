@@ -36,7 +36,10 @@ Which classes a program has (App.classes), lower case and the likeliest first:
 
 A launcher for Wine has StartupWMClass first: Wine writes the exe's name there, and the id is only
 a folder path. A launcher that starts a Steam game (steam://rungameid/N) has steam_appid set and
-is a game, not an app; its one class is what Proton calls its window.
+is a game, not an app; its one class is what Proton calls its window. For a non-Steam game added
+to Steam, N is a 64-bit number with the shortcut's id in its top half: steam_appid is that id, as
+context.py reports the running game, steam_shortcut is set, and it has no class (its window isn't
+called by that id).
 
 An App with `terminal` set runs inside a terminal window, so its window has the terminal's class:
 no rule for it can match by class.
@@ -77,7 +80,7 @@ MAX_EXEC = 8192      # characters of an Exec line that are looked at
 
 _FIELD_CODE = re.compile(r"%[a-zA-Z]")
 _ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
-_STEAM_GAME = re.compile(r"steam://rungameid/(\d+)")
+_STEAM_GAME = re.compile(r"steam://rungameid/([0-9]{1,20})(?![0-9])")  # as many digits as 64 bits have
 _ESCAPES = {"s": " ", "n": "\n", "t": "\t", "r": "\r", "\\": "\\"}
 
 
@@ -95,6 +98,7 @@ class App:
     command: str = ""        # what Exec runs, as written: a path, or a name to find on PATH
     steam_appid: str = ""    # for a launcher that starts a Steam game: it's a game, not an app
     terminal: bool = False   # it runs in a terminal window, and its window has the terminal's class
+    steam_shortcut: bool = False  # steam_appid is the id of a non-Steam game's shortcut in Steam
 
 
 @dataclass(frozen=True)
@@ -231,23 +235,41 @@ def _own_name(command, alone=True):
     return name
 
 
+def _steam_id(args):
+    """(appid, is it a shortcut's) of the Steam game an Exec line starts, the id as context.py
+    reports that game running; ("", False) when it starts none. The shortcut Steam writes for a
+    non-Steam game names a 64-bit number, with the shortcut's id in the top half."""
+    game = _STEAM_GAME.search(" ".join(args))
+    number = int(game.group(1)) if game else 0
+    if not 0 < number < 1 << 64:
+        return "", False
+    if number >= 1 << 32:
+        return str(number >> 32), True
+    return str(number), False
+
+
 def exec_program(line):
     """(command, program, Steam appid) of an Exec line.
 
     command is the file it runs, as written. program is the name its window may have: that file's
     name, or "" when the file only runs something else (a runtime, a terminal given a command, a
     browser given a web app, an AppImage). The appid is set when it starts a Steam game."""
+    return _exec(line)[:3]
+
+
+def _exec(line):
+    """exec_program's three, and whether the appid is that of a non-Steam game's shortcut."""
     args = split_exec(line)
     while args and os.path.basename(args[0]) == "env":  # env VAR=value … program
         args = args[1:]
         while args and (args[0].startswith("-") or _ASSIGNMENT.match(args[0])):
             args = args[2 if args[0] in ("-u", "--unset", "-C", "--chdir") else 1:]
     if not args:
-        return "", "", ""
+        return "", "", "", False
     command = args[0]
-    game = _STEAM_GAME.search(" ".join(args))
-    if game:
-        return command, "", game.group(1)
+    appid, shortcut = _steam_id(args)
+    if appid:
+        return command, "", appid, shortcut
     if os.path.basename(command) == "flatpak" and "run" in args:
         inner = ""
         for i, arg in enumerate(args):
@@ -255,10 +277,10 @@ def exec_program(line):
                 inner = arg.partition("=")[2]
             elif arg == "--command" and i + 1 < len(args):
                 inner = args[i + 1]
-        return command, _own_name(inner), ""
+        return command, _own_name(inner), "", False
     if any(arg.startswith(("--app-id=", "--app=")) for arg in args):  # a web app in a browser's window
-        return command, "", ""
-    return command, _own_name(command, alone=len(args) == 1), ""
+        return command, "", "", False
+    return command, _own_name(command, alone=len(args) == 1), "", False
 
 
 def _is_program(path):
@@ -330,18 +352,18 @@ def _shown(entry, desktops):
 
 
 def _app(entry, app_id, path, languages):
-    command, program, appid = exec_program(entry.get("Exec", ""))
+    command, program, appid, shortcut = _exec(entry.get("Exec", ""))
     return App(id=app_id, name=_localized(entry, "Name", languages) or app_id,
                generic=_localized(entry, "GenericName", languages), icon=_unescape(entry.get("Icon", "")),
                program=program, path=os.fspath(path), wmclass=_unescape(entry.get("StartupWMClass", "")).strip(),
-               command=command, steam_appid=appid, terminal=_flag(entry, "Terminal"))
+               command=command, steam_appid=appid, terminal=_flag(entry, "Terminal"), steam_shortcut=shortcut)
 
 
 def _classes(app, shared=()):
     """The window classes to expect of a program (the rules are at the top). shared: the program
     names that several launchers start."""
     if app.steam_appid:
-        return (f"steam_app_{app.steam_appid}",)
+        return () if app.steam_shortcut else (f"steam_app_{app.steam_appid}",)
     first, program = app.id.lower(), app.program.lower()
     other = app.wmclass.lower() or ("" if program in shared else program)
     for_wine = app.wmclass and (_is_wine(app.command) or first.startswith("wine-"))
