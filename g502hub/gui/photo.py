@@ -193,11 +193,8 @@ class PhotoSkin:
         self.photo = photo
         self.leds = bool(photo.leds)
         self.elements = elements(leds=self.leds, photo=photo)
-        self.base = self.masks = None
-        self._lit = {}
         self.message = ""  # shown where the mouse goes until the photo is there
-        if image is not None:
-            self.set_image(image)
+        self.set_image(image)
 
     def set_layout(self, positions, leds):
         self.leds = leds and bool(self.photo.leds)  # a photo shows lights only where they're mapped
@@ -205,11 +202,31 @@ class PhotoSkin:
 
     @property
     def ready(self):
-        return self.base is not None
+        return self._whole is not None or self._base is not None
 
     def set_image(self, image):
-        self.base, self.masks = self._prepare(image.convertToFormat(QImage.Format.Format_ARGB32))
+        """The photo, or None while there isn't one. Its lights are split off when it's first drawn: that
+        takes numpy (see lightfx), and an app that started in the tray may not be opened for days."""
+        self._whole = None if image is None else image.convertToFormat(QImage.Format.Format_ARGB32)
+        self._base = self._masks = None
         self._lit = {}
+
+    def _split(self):
+        if self._whole is not None:
+            self._base, self._masks = self._prepare(self._whole)
+            self._whole = None
+
+    @property
+    def base(self):
+        """The photo with its lights off."""
+        self._split()
+        return self._base
+
+    @property
+    def masks(self):
+        """{zone: where it's lit, and how much}."""
+        self._split()
+        return self._masks
 
     def _prepare(self, image):
         """Split the photo into an 'LEDs off' base and a light mask per zone.
@@ -265,8 +282,7 @@ class PhotoSkin:
     def light_bounds(self):
         """The area each lit zone can paint (its mask and glow), for redrawing only that."""
         bounds = []
-        for zone in self.masks or {}:
-            rect, center, radius = self.photo.leds[zone]
+        for rect, center, radius in self.photo.leds.values() if self.ready else ():
             bounds.append(QRectF(rect).united(QRectF(center.x() - radius, center.y() - radius, 2 * radius, 2 * radius)))
         return bounds
 

@@ -133,5 +133,5 @@ def test_the_backdrop_is_drawn_once_per_size(app, monkeypatch):
     resized = view._backdrop_pixmap()
     assert resized is not first and resized.width() == round(500 * view.devicePixelRatioF())
     view.skin.message = "Getting the picture…"
-    view.skin.base = None  # not downloaded yet: the message is part of the backdrop
+    view.skin.set_image(None)  # not downloaded yet: the message is part of the backdrop
     assert view._backdrop_pixmap() is not resized
