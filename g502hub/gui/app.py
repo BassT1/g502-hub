@@ -1002,6 +1002,8 @@ class MainWindow(QMainWindow):
         if getattr(self, "_tour_pending", False):
             self._tour_pending = False
             QTimer.singleShot(400, self.start_tour)
+        if isinstance(self.page, GamesPage):  # it doesn't follow the window in front from the tray
+            self.page.catch_up()
 
     def release(self):
         """In the tray, give back what only a window that shows needs: the pictures drawn at its size, and the

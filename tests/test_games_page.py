@@ -1,18 +1,21 @@
 """The Games & apps page: what's happening now, rule cards, the editor."""
 
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 
 pytest.importorskip("PySide6")
 import shiboken6  # noqa: E402
-from PySide6.QtCore import QEvent  # noqa: E402
-from PySide6.QtWidgets import QApplication, QLabel  # noqa: E402
+from PySide6.QtCore import QEvent, QObject, Signal  # noqa: E402
+from PySide6.QtWidgets import (QAbstractButton, QApplication, QComboBox, QLabel, QMainWindow,  # noqa: E402
+                               QWidget)
 
 from g502hub import apps, context, settings  # noqa: E402
-from g502hub.gui import system  # noqa: E402
+from g502hub.gui import app as app_mod, system  # noqa: E402
 from g502hub.gui.pages import games  # noqa: E402
 from g502hub.gui.pages.games import GamesPage, RuleCard  # noqa: E402
+from g502hub.gui.rules_engine import RulesEngine  # noqa: E402
 from g502hub.rules import Rule  # noqa: E402
 
 
@@ -41,6 +44,7 @@ def page_with(rules, ctx=None, active=None, grace_s=1.0, seen=()):
     engine.watcher.errors, engine.watcher.only_on_plasma, engine.watcher.no_dbus_fast = {}, False, False
     state = MagicMock(connected=True, zones=[1, 2], profiles=[MagicMock()] * 5)
     page = GamesPage(state, MagicMock(), MagicMock(), engine)
+    page.panel.show()  # out of sight it doesn't follow the engine
     page.refresh()
     return page, engine
 
@@ -178,7 +182,6 @@ def test_the_wait_before_switching_back_is_set_with_a_slider(app):
 
 def test_the_slider_sets_the_engines_wait_and_keeps_it(app, monkeypatch, tmp_path):
     from g502hub import settings
-    from g502hub.gui.rules_engine import RulesEngine
     monkeypatch.setattr(settings, "PATH", tmp_path / "settings.json")
 
     def page():
@@ -201,7 +204,6 @@ def test_the_slider_sets_the_engines_wait_and_keeps_it(app, monkeypatch, tmp_pat
 def test_the_wheel_over_the_wait_scrolls_the_page_and_changes_nothing(app, monkeypatch, tmp_path):
     from PySide6.QtCore import QPoint, QPointF, Qt
     from PySide6.QtGui import QWheelEvent
-    from g502hub.gui.rules_engine import RulesEngine
     monkeypatch.setattr(settings, "PATH", tmp_path / "settings.json")
     settings.update(osd=False, rule_grace_s=0)  # the wait set to none, for a button that closes windows
     engine = RulesEngine(MagicMock(connected=True, heading_key=1), MagicMock())
@@ -499,14 +501,13 @@ def test_the_line_under_the_app_says_whether_its_window_was_seen(app, monkeypatc
 
 
 def test_the_line_follows_what_the_engine_sees(app, monkeypatch):
-    from types import SimpleNamespace
-    from g502hub.gui.rules_engine import RulesEngine
     monkeypatch.setattr(apps, "scan", lambda **kw: [KATE])
     engine = RulesEngine(MagicMock(connected=True, heading_key=1), MagicMock())
     front = SimpleNamespace(now=window("g502-hub"))
     engine.watcher = SimpleNamespace(current=lambda: front.now, errors={}, only_on_plasma=False, no_dbus_fast=False)
     page = GamesPage(MagicMock(connected=True, zones=[1, 2], profiles=[MagicMock()] * 5), MagicMock(), MagicMock(),
                      engine)
+    page.panel.show()
 
     def see(name):
         front.now = window(name)
@@ -1040,7 +1041,6 @@ def test_the_pickers_lists_shown_again_leave_nothing_of_the_old_ones(app, monkey
 
 
 def test_the_other_pages_lists_leave_nothing_either(app, monkeypatch, tmp_path):
-    from types import SimpleNamespace
     from g502hub import lightsync_bridge
     from g502hub.gui.pages import computer_profiles
     from g502hub.gui.pages.about import AboutPage
@@ -1096,3 +1096,154 @@ def test_emptying_a_layout_leaves_its_stretch(app):
     QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
     assert row.count() == 3 and not host.findChildren(QLabel)
     clear_layout(row)  # with nothing in it
+
+
+# ------------------------------------------------------------ out of sight
+
+class State(QObject):
+    """The profiles a rule can switch to: five on the mouse, and those kept on the computer (id -> name)."""
+    computerChanged, activeChanged, status = Signal(), Signal(), Signal(str, str)
+    connected, zones = True, [1, 2]
+
+    def __init__(self):
+        super().__init__()
+        self.profiles, self.kept = [SimpleNamespace(label=f"Slot {n}") for n in range(5)], {}
+        self.active_key = 1
+
+    heading_key = property(lambda self: self.active_key)
+
+    def profile(self, n):
+        return self.profiles[n - 1]
+
+    def computer_profiles(self):
+        return [SimpleNamespace(id=key) for key in self.kept]
+
+    def computer_profile(self, key):
+        return self.kept.get(key)
+
+    def name_of(self, key):
+        return self.kept[key]
+
+    def activate(self, key, remember=True):
+        self.active_key = key
+        self.activeChanged.emit()
+
+    def sync_leds(self, older_than):
+        pass
+
+
+class Window(app_mod.MainWindow):
+    """The app's window with only the rules page in it."""
+    _show_osd = _fill_profile_box = _sync_light = lambda self: None
+
+    def __init__(self, page):
+        QMainWindow.__init__(self)
+        self.state, self._shown_profile = page.state, page.state.active_key
+        self.pages, self.side = [page], SimpleNamespace(currentIndex=lambda: 0)
+        self.setCentralWidget(page.panel)
+        page.state.activeChanged.connect(self._active_changed)
+
+    def resizeEvent(self, e):  # the rail isn't here
+        QMainWindow.resizeEvent(self, e)
+
+
+def looks(page):
+    """What the page shows, widget by widget: its words, its choices, what's chosen."""
+    settle()
+    return [(type(w).__name__, w.isEnabled(), w.text() if hasattr(w, "text") else None,
+             w.isChecked() if isinstance(w, QAbstractButton) else None,
+             [w.itemText(i) for i in range(w.count())] + [w.currentText()] if isinstance(w, QComboBox) else None)
+            for w in page.panel.findChildren(QWidget) if w.isVisibleTo(page.panel)]
+
+
+def settle():
+    QApplication.processEvents()
+    QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
+
+
+@pytest.fixture
+def two(app, monkeypatch):
+    """The page in the app's window, and a second one on the same engine that stays on screen: what the
+    window's has to show. two.see() brings a window to the front, two.made counts what the window's page does."""
+    monkeypatch.setattr(apps, "scan", lambda **kw: list(PROGRAMS))
+    state = State()
+    engine = RulesEngine(state, MagicMock(override=None))
+    front = SimpleNamespace(now=window("plasmashell"))
+    engine.watcher = SimpleNamespace(current=lambda: front.now, errors={}, only_on_plasma=False, no_dbus_fast=False)
+    for rule in (Rule("Browser", "app", "firefox", lighting="color", color="#ff0000"),
+                 Rule("Shooter", "app", "cs2", slot=3), Rule("Editor", "title", "main.py", slot=2)):
+        engine.add(rule)
+    mine, other = [GamesPage(state, MagicMock(), MagicMock(), engine) for _ in range(2)]
+    made = {"_show_now": 0, "_show_rules": 0}
+    for name in made:
+        def count(name=name, real=getattr(mine, name)):
+            made[name] += 1
+            real()
+        monkeypatch.setattr(mine, name, count)
+    win = Window(mine)
+    state.activeChanged.connect(other.reset)
+    for w in (win, other.panel):
+        w.resize(440, 700)
+        w.show()
+    for page in (mine, other):
+        page.refresh()
+
+    def see(app, title=""):
+        front.now = context.Context(app=app, title=title, pid=None, game=None, media=())
+        engine._tick()
+    yield SimpleNamespace(window=win, mine=mine, other=other, engine=engine, state=state, see=see, made=made)
+    for w in (win, other.panel):
+        w.hide()
+        w.deleteLater()
+
+
+@pytest.mark.parametrize("part", ["list", "editor", "picker"])
+def test_after_the_tray_the_page_shows_what_one_left_open_shows(two, part):
+    mine, engine, state = two.mine, two.engine, two.state
+    for page in (mine, two.other):
+        if part != "list":
+            page.edit(engine.rules[0])
+        if part == "picker":
+            page._open_picker()
+    two.window.hide()
+    before = looks(mine)
+    assert before == looks(two.other)
+    two.made.update(_show_now=0, _show_rules=0)
+    for n in range(20):
+        two.see("kate", f"{n} files")
+    two.see("firefox", "News")  # the first rule comes on
+    assert engine.active.name == "Browser"
+    engine.update(Rule("Shooter 2", "app", "cs2", slot=4, id=engine.rules[1].id))
+    engine.remove(engine.rules[2].id)
+    engine.add(Rule("Paint", "app", "krita", slot=5))
+    state.kept["c0000001"] = "Elden Ring"
+    state.computerChanged.emit()
+    assert two.made == {"_show_now": 0, "_show_rules": 0} and looks(mine) == before  # nobody saw any of it
+    state.activate(2)
+    two.see("discord", "Chat")
+    two.made.update(_show_now=0, _show_rules=0)
+    two.window.show()
+    assert two.made == {"_show_now": 1, "_show_rules": int(part == "list")}  # once, for all of it
+    assert looks(mine) == looks(two.other) != before and "c0000001" in mine.slot.values
+    two.see("firefox", "Mail")  # and from now on it follows again
+    assert looks(mine) == looks(two.other) and two.made["_show_now"] > 1
+
+
+def test_with_nothing_new_the_page_isnt_made_again(two):
+    two.window.hide()
+    two.made.update(_show_now=0, _show_rules=0)
+    two.window.show()
+    assert two.made == {"_show_now": 0, "_show_rules": 0} and looks(two.mine) == looks(two.other)
+
+
+def test_behind_another_page_it_waits_until_it_is_opened(two):
+    two.mine.panel.hide()  # as the window does with the page that isn't the open one
+    two.made.update(_show_now=0, _show_rules=0)
+    two.see("firefox", "News")
+    assert two.made == {"_show_now": 0, "_show_rules": 0}
+    two.mine.panel.show()
+    two.mine.activate()
+    assert two.made == {"_show_now": 1, "_show_rules": 1} and looks(two.mine) == looks(two.other)
+    two.window.hide()
+    two.window.show()
+    assert two.made["_show_rules"] == 1  # it was brought up to date already

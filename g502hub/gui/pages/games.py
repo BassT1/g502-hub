@@ -273,6 +273,7 @@ class GamesPage(Page):
         self._listed = []  # those the picker lists
         self._recent = None  # the window classes "Recently in front" shows
         self._asking = 0  # counts the questions "Click a window…" asked: only the last one's answer counts
+        self._behind = False  # something the page shows changed while nobody could see it
         self._browse_dir = str(Path.home())
         self.pages = Switcher()
         self.pages.addWidget(self._list_page())
@@ -282,7 +283,7 @@ class GamesPage(Page):
         self.layout.addStretch()
         self._show_intro()
         engine.changed.connect(self._engine_changed)
-        state.computerChanged.connect(self.refresh)
+        state.computerChanged.connect(self._computer_changed)
 
     # ------------------------------------------------------------ list
 
@@ -475,6 +476,27 @@ class GamesPage(Page):
         return None
 
     def _engine_changed(self):
+        if self._in_sight():
+            self._show_engine()
+
+    def _computer_changed(self):
+        if self._in_sight():
+            self.refresh()
+
+    def _in_sight(self):
+        """Is the page on screen? The engine says something changed with every window that comes to the front and
+        every new title, for days while the window is in the tray: until the page shows again it is only
+        noted that there is something new."""
+        seen = self.panel.isVisible()
+        self._behind = self._behind or not seen
+        return seen
+
+    def catch_up(self):
+        """The window shows again, with this page open. (Opening the page brings it up to date anyway.)"""
+        if self._behind and self.panel.isVisible():
+            self.refresh()
+
+    def _show_engine(self):
         self._show_now()
         shown = self.pages.currentIndex()
         if shown == 0:
@@ -1042,11 +1064,10 @@ class GamesPage(Page):
         return bool(self.state.zones) or not self.state.connected
 
     def refresh(self):
+        self._behind = False
         self._show_intro()
         self.slot_names()
-        self._show_now()
-        if self.pages.currentIndex() == 0:
-            self._show_rules()
+        self._show_engine()
 
     def _show_intro(self):
         self.intro.setText(self.tr("The mouse follows what you do: a game, an app, a video. The first rule that "
