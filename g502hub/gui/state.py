@@ -334,6 +334,9 @@ class MouseState(QObject):
 
     def _poll(self):
         if not self.connected:
+            # Also if there never was one: _set_connected() slows the timer down only when one goes away.
+            # The first look after the start still comes soon, for a mouse that shows up along with the app
+            self._poll_timer.setInterval(RECONNECT_MS)
             self.load()
             return
         if self.bridge.pending:
