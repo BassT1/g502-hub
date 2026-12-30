@@ -222,6 +222,8 @@ class Placeholder(QWidget):
 
 
 class MainWindow(QMainWindow):
+    _page_missed = None  # "reset" or "refresh": what the page is owed for changes while the window was hidden
+
     def __init__(self):
         super().__init__()
         # A new install has no settings file yet: that's when the tour shows by itself
@@ -652,12 +654,14 @@ class MainWindow(QMainWindow):
         self._show_osd()
         self._fill_profile_box()
         self._sync_light()
-        if self.state.active_key != self._shown_profile:
-            self._shown_profile = self.state.active_key
-            if self.page is not None:
-                self.page.reset()
-        elif self.page is not None:
-            self.page.refresh()
+        what = "refresh" if self.state.active_key == self._shown_profile else "reset"
+        self._shown_profile = self.state.active_key
+        if self.page is None:
+            return
+        if self.isVisible():
+            getattr(self.page, what)()
+        elif self._page_missed != "reset":  # in the tray nobody sees the page: once is enough, when it shows
+            self._page_missed = what
 
     def _profile_edited(self, slot):
         if self.page is not None and (slot == self.state.active_key or isinstance(self.page, (ProfilesPage, ScriptsPage))):
@@ -998,6 +1002,9 @@ class MainWindow(QMainWindow):
         super().showEvent(e)
         if self.page is None:  # the first time the window opens: build the page it shows
             self.show_page(self.side.currentIndex())
+        elif self._page_missed and (self.state.connected or not self.page.needs_mouse):
+            getattr(self.page, self._page_missed)()  # with no mouse, it's done when that is read
+        self._page_missed = None
         self.state.sync_leds(older_than=LED_RESYNC_S)  # back from the tray: catch up with any drift
         if getattr(self, "_tour_pending", False):
             self._tour_pending = False
