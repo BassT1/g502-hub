@@ -7,6 +7,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -231,7 +232,19 @@ def test_exec_arguments(line, args):
     ("/opt/google/chrome/google-chrome --profile-directory=Default --app-id=abcdef",
      ("/opt/google/chrome/google-chrome", "", "")),  # a web app in the browser's window
     ("/home/u/Apps/Tool-1.2-x86_64.AppImage %U", ("/home/u/Apps/Tool-1.2-x86_64.AppImage", "", "")),
-    ('foo "an open quote', ("foo", "foo", "")),
+    # given something to run or open: its window may be called as other programs' windows are too
+    ("gjs /usr/share/tool/main.js", ("gjs", "", "")),
+    ("qml6 /opt/tool/main.qml", ("qml6", "", "")),
+    ("gapplication launch org.example.Tool", ("gapplication", "", "")),
+    ("ghostty -e top", ("ghostty", "", "")),
+    ("xvfb-run tool", ("xvfb-run", "", "")),
+    ("nvidia-offload /opt/game/run", ("nvidia-offload", "", "")),
+    ("python3.14t /opt/tool/main.py", ("python3.14t", "", "")),
+    ("firefox --new-window https://example.org", ("firefox", "", "")),
+    ("gjs", ("gjs", "gjs", "")),  # alone, or with options only, it is itself
+    ("tool --profile=work --fullscreen %U", ("tool", "tool", "")),
+    ("tool -- %U", ("tool", "tool", "")),
+    ('foo "an open quote', ("foo", "", "")),
     ("env A=1", ("", "", "")),
     ("%U", ("", "", "")),
     ("", ("", "", "")),
@@ -242,9 +255,11 @@ def test_exec_program(line, expected):
 
 def test_runtimes_by_any_version():
     for name in ("python", "python3", "python3.14", "/usr/bin/python3.14", "wine64", "wine-9.0", "Java", "node22",
-                 "electron37", "qdbus6", "kioclient6", "sh", "flatpak"):
+                 "electron37", "qdbus6", "kioclient6", "sh", "flatpak", "python3.14t", "/usr/bin/python3.13t",
+                 "pythonw", "Python3T"):
         assert apps.is_runtime(name), name
-    for name in ("konsole", "firefox", "gimp-2.10", "k3b", "blender-4.2", "steam", "shotwell", ""):
+    for name in ("konsole", "firefox", "gimp-2.10", "k3b", "blender-4.2", "steam", "shotwell", "", "pythont",
+                 "javat", "sht"):
         assert not apps.is_runtime(name), name
 
 
@@ -353,6 +368,25 @@ def test_classes_of_the_odd_ones(folder, env):
     assert found["Htop"].terminal and not found["Top"].terminal
     assert found["Counter-Strike 2"].steam_appid == "730" and found["Discord"].steam_appid == ""
     assert all(c == c.lower() for names in classes.values() for c in names)
+
+
+def test_a_program_run_through_a_helper_isnt_called_by_the_helpers_name(folder, env):
+    from g502hub.rules import Rule
+    desktop(folder / "tool.desktop", Name="Tool", Exec="gjs /usr/share/tool/main.js")  # the only one through gjs
+    desktop(folder / "notes.desktop", Name="Notes", Exec="python3.14t /opt/notes/main.py")
+    desktop(folder / "player.desktop", Name="Player", Exec="ghostty -e player")
+    desktop(folder / "sheet.desktop", Name="Sheet", Exec="pythonw")
+    desktop(folder / "viewer.desktop", Name="Viewer", Exec="viewer --fullscreen %U")
+    found = {a.name: a for a in apps.scan([folder], env)}
+    assert {name: (a.program, a.classes) for name, a in found.items()} == {
+        "Tool": ("", ("tool",)), "Notes": ("", ("notes",)), "Player": ("", ("player",)), "Sheet": ("", ("sheet",)),
+        "Viewer": ("viewer", ("viewer",))}
+    # another program through the same helper was in front: that says nothing about this one
+    tool = apps.pick(found["Tool"], seen=["gjs"])
+    assert (tool.kind, tool.value, tool.also) == (APP, "tool", ())
+    rule = Rule("Tool", "app", tool.value, also=list(tool.also))
+    assert not any(rule.matches(SimpleNamespace(app=other)) for other in ("gjs", "python3.14t", "ghostty"))
+    assert apps.for_class(found.values(), "gjs") is None
 
 
 def test_pick(installed, folder, env):

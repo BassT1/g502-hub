@@ -32,7 +32,9 @@ Which classes a program has (App.classes), lower case and the likeliest first:
    Wayland window says this;
 2. one other name: StartupWMClass if the launcher has one, else the name of the program Exec starts
    (an X11 window says one of these), unless that program is a runtime (python, java, wine, sh,
-   flatpak…), a wrapper given something to run (konsole -e …) or started by several launchers.
+   flatpak…), is given something to run or open (konsole -e …, gjs main.js, a web address: the
+   window then has that thing's name, or one other programs' windows have too) or is started by
+   several launchers.
 
 A launcher for Wine has StartupWMClass first: Wine writes the exe's name there, and the id is only
 a folder path. A launcher that starts a Steam game (steam://rungameid/N) has steam_appid set and
@@ -56,9 +58,10 @@ APP, GAME, WINDOWS, GUESS, CHOOSE, NONE = "app", "game", "windows", "guess", "ch
 RUNTIME, UNKNOWN = "runtime", "unknown"
 
 # Programs that run other programs: their name says nothing about the window (versions are cut
-# off before looking here: python3.14, wine64, qdbus6)
+# off before looking here: python3.14, python3.14t, wine64, qdbus6)
 RUNTIMES = {
-    "env", "sh", "bash", "dash", "zsh", "fish", "ksh", "python", "pypy", "perl", "ruby", "node", "nodejs", "php",
+    "env", "sh", "bash", "dash", "zsh", "fish", "ksh", "python", "pythonw", "pypy", "perl", "ruby", "node",
+    "nodejs", "php",
     "lua", "luajit", "java", "javaws", "mono", "dotnet", "electron", "wine", "wine-stable", "wine-staging",
     "wine-development", "wine-devel", "wineconsole", "proton", "flatpak", "snap", "steam-runtime", "steam-run",
     "xdg-open", "gtk-launch", "gio", "exo-open", "kioclient", "kde-open", "kstart", "gamemoderun", "mangohud",
@@ -81,6 +84,7 @@ MAX_EXEC = 8192      # characters of an Exec line that are looked at
 _FIELD_CODE = re.compile(r"%[a-zA-Z]")
 _ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 _STEAM_GAME = re.compile(r"steam://rungameid/([0-9]{1,20})(?![0-9])")  # as many digits as 64 bits have
+_THREADS = re.compile(r"(?<=[0-9])t$")
 _ESCAPES = {"s": " ", "n": "\n", "t": "\t", "r": "\r", "\\": "\\"}
 
 
@@ -218,7 +222,8 @@ def split_exec(line):
 def is_runtime(name):
     """Is this a program others run through (python3.14, java, wine64, sh, flatpak…)?"""
     name = os.path.basename(name).lower()
-    return name in RUNTIMES or name.rstrip("0123456789.").rstrip("-_") in RUNTIMES
+    bare = _THREADS.sub("", name)  # python3.14t: the build without the lock is as much Python
+    return name in RUNTIMES or bare.rstrip("0123456789.").rstrip("-_") in RUNTIMES
 
 
 def _is_wine(name):
@@ -252,8 +257,9 @@ def exec_program(line):
     """(command, program, Steam appid) of an Exec line.
 
     command is the file it runs, as written. program is the name its window may have: that file's
-    name, or "" when the file only runs something else (a runtime, a terminal given a command, a
-    browser given a web app, an AppImage). The appid is set when it starts a Steam game."""
+    name, or "" when the file runs or opens something else (a runtime, an AppImage, a browser given
+    a web app, any program given more than options: a terminal a command, gjs a script, a browser
+    an address). The appid is set when it starts a Steam game."""
     return _exec(line)[:3]
 
 
@@ -279,6 +285,11 @@ def _exec(line):
                 inner = args[i + 1]
         return command, _own_name(inner), "", False
     if any(arg.startswith(("--app-id=", "--app=")) for arg in args):  # a web app in a browser's window
+        return command, "", "", False
+    # Given something to run or open (no list of runtimes knows every helper: gjs, qml6, xvfb-run…):
+    # the program's name is then what many windows are called, or not this one. A rule that also
+    # looked for it would come on for other programs.
+    if any(not arg.startswith("-") for arg in args[1:]):
         return command, "", "", False
     return command, _own_name(command, alone=len(args) == 1), "", False
 
