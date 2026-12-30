@@ -241,7 +241,7 @@ class SteamScanner:
     def scan(self):
         """{(appid, is_shortcut): [(start time, pid), ...] oldest first} of running games."""
         try:
-            pids = {int(p.name) for p in self.proc.iterdir() if p.name.isdigit()}
+            pids = {int(name) for name in os.listdir(self.proc) if name.isdigit()}  # every 2 s: no Path for each
         except OSError:
             return {}
         for gone in set(self._seen) - pids:

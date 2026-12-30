@@ -105,6 +105,20 @@ def test_scanner_finds_games_skips_tools_and_prunes(tmp_path):
     assert scanner.scan() == {}
 
 
+def test_a_scan_lists_proc_by_name(tmp_path, monkeypatch):
+    """It runs every two seconds for as long as the app does: no Path for each of hundreds of entries."""
+    proc = tmp_path / "proc"
+    fake_proc(proc, 10, {"SteamAppId": "570"}, start=500)
+    fake_proc(proc, 11, {"PATH": "/usr/bin"})
+    for name in ("self", "sys", "-1", "10a"):
+        (proc / name).mkdir()
+    (proc / "uptime").write_text("1 1")
+    monkeypatch.setattr(Path, "iterdir", lambda self: pytest.fail("a Path was made for every entry"))
+    scanner = context.SteamScanner(proc, None)
+    assert scanner.scan() == {(570, False): [(500, 10)]} and set(scanner._seen) == {10, 11}
+    assert context.SteamScanner(tmp_path / "no proc", None).scan() == {}  # as before
+
+
 def test_scanner_ignores_other_users(tmp_path):
     proc = tmp_path / "proc"
     fake_proc(proc, 20, {"SteamAppId": "570"})
