@@ -1,5 +1,5 @@
 """What the app gives back: a menu when it closes; in the tray the window's pictures and buffers, and what
-the C library kept of them."""
+the C library kept of them. And what it doesn't take before it's needed: numpy."""
 
 import os
 import re
@@ -14,12 +14,12 @@ import pytest
 pytest.importorskip("PySide6")
 import shiboken6  # noqa: E402
 from PySide6.QtCore import QCoreApplication, QEvent, QEventLoop, QPoint, QPointF, QSize, Qt, QTimer  # noqa: E402
-from PySide6.QtGui import QMouseEvent  # noqa: E402
+from PySide6.QtGui import QColor, QImage, QMouseEvent  # noqa: E402
 from PySide6.QtWidgets import (QApplication, QDialog, QMainWindow, QMenu, QVBoxLayout, QWidget,  # noqa: E402
                                QWidgetAction)
 
 from g502hub import scripts  # noqa: E402
-from g502hub.gui import app as app_mod, chrome, system  # noqa: E402
+from g502hub.gui import app as app_mod, chrome, photo, system  # noqa: E402
 from g502hub.gui.mouse_view import MouseView  # noqa: E402
 from g502hub.rules import Rule  # noqa: E402
 
@@ -601,3 +601,24 @@ def test_with_another_c_library_nothing_happens_and_nothing_fails(monkeypatch):
 def test_on_this_system_it_runs_as_it_is():
     assert system.give_back_memory() is None  # the real call, whatever C library the tests run on
 
+
+
+# ------------------------------------------------------------ numpy, only once it's needed
+
+def test_the_app_starts_without_numpy():
+    """It takes some 40 ms and 10 MB and starts a dozen threads: for the picture maths of live effects, the
+    color wheel and a photo with lights in it, not for an app waiting in the tray."""
+    script = "import sys, g502hub.gui.app, g502hub.cli; print(sorted(m for m in sys.modules if m == 'numpy'))"
+    done = subprocess.run([sys.executable, "-c", script], cwd=GUI.parents[1], capture_output=True, text=True,
+                          timeout=60, env={**os.environ, "QT_QPA_PLATFORM": "offscreen"})
+    assert (done.returncode, done.stdout.strip()) == (0, "[]"), done.stderr[-2000:]
+
+
+def test_a_photo_without_lights_is_shown_as_it_is_without_numpy(app, monkeypatch):
+    w, h = photo.X_PHOTO.size
+    image = QImage(w, h, QImage.Format.Format_ARGB32)
+    image.fill(QColor(40, 90, 200, 255))
+    image.setPixelColor(7, 9, QColor(250, 10, 10, 128))
+    monkeypatch.setitem(sys.modules, "numpy", None)  # importing it now would fail
+    skin = photo.PhotoSkin(image, photo.X_PHOTO)
+    assert skin.ready and skin.masks == {} and skin.base == image and skin.base is not image
