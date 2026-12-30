@@ -1,0 +1,329 @@
+"""What the app gives back: a menu when it closes."""
+
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import pytest
+
+pytest.importorskip("PySide6")
+import shiboken6  # noqa: E402
+from PySide6.QtCore import QCoreApplication, QEvent, QEventLoop, QPoint, QPointF, Qt, QTimer  # noqa: E402
+from PySide6.QtGui import QMouseEvent  # noqa: E402
+from PySide6.QtWidgets import QApplication, QMainWindow, QMenu, QWidget, QWidgetAction  # noqa: E402
+
+from g502hub import scripts  # noqa: E402
+from g502hub.gui import app as app_mod, chrome  # noqa: E402
+from g502hub.rules import Rule  # noqa: E402
+
+GUI = Path(app_mod.__file__).parent
+
+
+@pytest.fixture(scope="module")
+def app():
+    return QApplication.instance() or QApplication([])
+
+
+def settle(app):
+    """What the event loop does between two clicks: deliver what waits, delete what was asked to go."""
+    app.processEvents()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
+    app.processEvents()
+
+
+def living(kind=chrome.Menu):
+    return [w for w in QApplication.allWidgets() if isinstance(w, kind)]
+
+
+def open_menu():
+    menu = QApplication.activePopupWidget()
+    assert isinstance(menu, chrome.Menu) and menu.isVisible()
+    return menu
+
+
+def rows(menu):
+    return [a.defaultWidget() for a in menu.actions() if isinstance(a, QWidgetAction)
+            and isinstance(a.defaultWidget(), chrome._Row)]
+
+
+def in_event_loop(job):
+    """Run job() from the event loop, as a click is, and return what it returned."""
+    loop, out = QEventLoop(), []
+
+    def run():
+        try:
+            out.append(job())
+        finally:
+            loop.quit()
+    QTimer.singleShot(0, run)
+    QTimer.singleShot(5000, loop.quit)  # never hang the suite
+    loop.exec()
+    return out[0]
+
+
+# ------------------------------------------------------------ the menu itself
+
+def test_a_menu_is_deleted_when_it_closes(app):
+    parent = QWidget()
+    settle(app)
+    before = len(living())
+    menu = chrome.Menu(parent)
+    menu.row("Back up the mouse now", lambda: None, icon="shield")
+    menu.popup(QPoint(10, 10))
+    app.processEvents()
+    assert menu.isVisible() and len(living()) == before + 1
+    menu.close()
+    assert shiboken6.isValid(menu)  # not in the middle of its own click
+    settle(app)
+    assert not shiboken6.isValid(menu) and len(living()) == before
+    assert not parent.findChildren(QMenu)  # nor kept by the widget it was opened from
+
+
+def click(row):
+    """A real click's last half: the event Qt hands the row, from inside its own delivery."""
+    QApplication.sendEvent(row, QMouseEvent(QEvent.Type.MouseButtonRelease, QPointF(5, 5), QPointF(5, 5),
+                                            Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton,
+                                            Qt.KeyboardModifier.NoModifier))
+
+
+def test_a_clicked_row_can_open_a_dialog_before_its_menu_goes(app):
+    """The row's action runs after the menu closed. A dialog in it spins the event loop: neither the
+    menu nor the row that is still handling the click may be deleted under it."""
+    parent = QWidget()
+    seen = []
+
+    def use_it():
+        menu = chrome.Menu(parent)
+
+        def ask():  # a question box, a file dialog: an event loop inside the action
+            dialog = QEventLoop()
+            QTimer.singleShot(30, dialog.quit)
+            dialog.exec()
+            seen.append((shiboken6.isValid(menu), shiboken6.isValid(row)))
+        row = menu.row("Delete", ask, icon="trash", danger=True)
+        menu.popup(QPoint(10, 10))
+        click(row)
+        seen.append((shiboken6.isValid(menu), shiboken6.isValid(menu) and menu.isVisible()))
+        return menu
+    menu = in_event_loop(use_it)
+    assert seen == [(True, True), (True, False)]
+    settle(app)
+    assert not shiboken6.isValid(menu)
+
+
+def test_a_menu_that_goes_with_its_parent_is_no_trouble(app):
+    parent = QWidget()
+    menu = chrome.Menu(parent)
+    menu.popup(QPoint(10, 10))
+    app.processEvents()
+    parent.deleteLater()  # a card that is deleted with its menu open
+    settle(app)
+    assert not shiboken6.isValid(menu) and QApplication.activePopupWidget() is None
+
+
+def test_a_menu_that_alone_still_holds_its_card_takes_it_along(app):
+    """What a row does refers to the widget its menu belongs to, and can be all that still holds it. When
+    the menu is deleted that widget goes too, and deletes its children: the menu, once more, unless it is
+    kept until the menu is gone. That crashed, so it runs in a process of its own."""
+    script = """
+from PySide6.QtCore import QCoreApplication, QEvent, QPoint
+from PySide6.QtWidgets import QApplication, QWidget
+from g502hub.gui import chrome
+app = QApplication([])
+gone = []
+def use_a_card():
+    card = QWidget()
+    card.destroyed.connect(lambda: gone.append("card"))
+    menu = chrome.Menu(card)
+    menu.destroyed.connect(lambda: gone.append("menu"))
+    menu.row("Remove this level", lambda: card.hide(), icon="trash")
+    menu.popup(QPoint(10, 10))
+    menu.close()
+use_a_card()  # nothing holds the card now but its menu's row
+app.processEvents()
+QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
+print(*gone)
+"""
+    done = subprocess.run([sys.executable, "-c", script], cwd=GUI.parents[1], capture_output=True, text=True,
+                          timeout=60, env={**os.environ, "QT_QPA_PLATFORM": "offscreen"})
+    assert (done.returncode, done.stdout.split()) == (0, ["menu", "card"]), done.stderr[-2000:]
+
+
+# ------------------------------------------------------------ every place that opens one
+
+class TopBar(app_mod.MainWindow):
+    """The window's own menu code on a bare window: no mouse, no engines, no tray."""
+
+    def __init__(self, state):
+        QMainWindow.__init__(self)
+        self.state, self.opened, self.tours = state, [], []
+        self.profile_box, self.device_chip, self.help_btn = QWidget(self), QWidget(self), QWidget(self)
+
+    def open_page(self, kind):
+        self.opened.append(kind)
+
+    def start_tour(self):
+        self.tours.append(1)
+
+
+@pytest.fixture
+def window(app):
+    profile = lambda name: SimpleNamespace(label=name, report_rate_hz=1000, leds=[])  # noqa: E731
+    kept = SimpleNamespace(id="c0000001", profile=profile("Game"))
+    activated = []
+    state = SimpleNamespace(
+        directory=SimpleNamespace(entries=[SimpleNamespace(enabled=True), SimpleNamespace(enabled=False)]),
+        profiles=[profile("Desktop"), profile(None)], active_slot=1, host_buttons=True, zones=[],
+        computer_profiles=lambda: [kept], computer_id=None, name_of=lambda key: "Game", activate=activated.append,
+        activated=activated, connected=True, firmware=[(0, "U1  01.00.B0001")], info=SimpleNamespace(profile_format=3),
+        model="G502 X PLUS", connection="receiver", battery=(80, False))
+    w = TopBar(state)
+    yield w
+    w.deleteLater()
+
+
+def test_the_top_bars_menus_leave_nothing_behind(app, window):
+    settle(app)
+    before = len(living())
+    for _ in range(15):
+        for open_it in (window._profile_menu, window._device_menu, window._help_menu):
+            open_it()
+            app.processEvents()
+            assert len(living()) == before + 1
+            open_menu().close()
+            settle(app)
+    assert len(living()) == before and not window.findChildren(QMenu)
+
+
+def test_their_rows_still_do_what_they_say(app, window):
+    window._profile_menu()
+    second = next(r for r in rows(open_menu()) if r.title.startswith("2"))
+    second.clicked.emit()
+    assert window.state.activated == [2] and QApplication.activePopupWidget() is None
+    settle(app)
+    window._profile_menu()
+    rows(open_menu())[-1].clicked.emit()  # Manage profiles
+    assert window.opened == [app_mod.ProfilesPage]
+    settle(app)
+    window._help_menu()
+    rows(open_menu())[0].clicked.emit()
+    assert window.tours == [1]
+    settle(app)
+    assert not living()
+
+
+def test_clicking_the_pill_again_opens_a_new_menu_not_the_old_one(app, window):
+    window._profile_menu()
+    first = open_menu()
+    first.close()  # the click outside it that closes it also lands on the pill
+    window._profile_menu()
+    settle(app)
+    second = open_menu()
+    assert not shiboken6.isValid(first) and second.isVisible() and len(rows(second)) == 4
+    second.close()
+    settle(app)
+
+
+def test_the_pages_menus_leave_nothing_behind(app, monkeypatch):
+    from g502hub.gui.pages import computer_profiles, games, scripts as scripts_page, sensitivity
+    level = sensitivity.LevelRow()
+    level.show_level(3, 2, 3200, [(100, 25600, 50)], False, False, False, True)
+    state = MagicMock(active_key=1, factory=[1], profiles=[MagicMock()] * 5, zones=[])
+    state.name_of.side_effect = lambda key: f"Profile {key}"
+    section = computer_profiles.ComputerProfiles(state)
+    card = computer_profiles.ComputerCard(section, "c0000001")
+    rule = Rule("Anime", "media", "one piece", lighting="breathing", color="#ff8a00")
+    rule_card = games.RuleCard(MagicMock(), rule, False, {})
+    monkeypatch.setattr(scripts_page.luaenv, "check_syntax", lambda src: None)
+    engine = MagicMock(available=True, running=False, running_slot=None, error=None, loading=False, keyboard_error=None)
+    engine.get.side_effect = lambda slot: scripts.ProfileScript()
+    engine.log_tail.return_value = []
+    slots = [SimpleNamespace(label="Desktop", name="Desktop")]
+    lua_state = MagicMock(active_slot=1, profiles=slots)
+    lua_state.profile.side_effect = lambda n: slots[n - 1]
+    lua = scripts_page.ScriptsPage(lua_state, MagicMock(), MagicMock(), engine)
+    anchor = QWidget()
+    openers = (level._menu, card._menu, section._new_menu, lambda: rule_card._menu(anchor), lua._show_examples)
+    settle(app)
+    before = len(living())
+    for _ in range(10):
+        for open_it in openers:
+            open_it()
+            app.processEvents()
+            menu = open_menu()
+            assert len(living()) == before + 1 and rows(menu)
+            menu.close()
+            settle(app)
+    assert len(living()) == before
+    for owner in (level, card, section, rule_card, lua.example_btn):
+        assert not owner.findChildren(QMenu)
+    lua._show_examples()
+    rows(open_menu())[0].clicked.emit()  # and a row from a page still does its job
+    assert lua.editor.toPlainText().strip()
+    settle(app)
+    for w in (level, section, card, rule_card, lua.center, lua.panel, anchor):
+        w.deleteLater()
+
+
+# ------------------------------------------------------------ the menus that are meant to stay
+
+def test_the_tray_menu_stays(app, monkeypatch):
+    monkeypatch.setattr(app_mod.QSystemTrayIcon, "isSystemTrayAvailable", staticmethod(lambda: True))
+    shown = []
+
+    class Main(QWidget):
+        _tray_live_toggled = quit = _show_tray = lambda self, *_: None
+
+        def _show_window(self):
+            shown.append(1)
+    window = Main()
+    tray = app_mod.MainWindow._make_tray(window)
+    tray.hide()
+    menu = tray.contextMenu()
+    for _ in range(5):
+        menu.popup(QPoint(10, 10))
+        app.processEvents()
+        menu.close()
+        settle(app)
+    assert shiboken6.isValid(menu) and tray.contextMenu() is menu
+    assert [a.text() for a in menu.actions() if not a.isSeparator()] == ["Open G502 Hub", "Live lighting", "Quit"]
+    menu.actions()[0].trigger()
+    assert shown == [1]
+    window.deleteLater()
+
+
+def test_a_buttons_own_menu_stays(app):
+    from g502hub.gui.pages import games, profiles
+    card = profiles.SlotCard(MagicMock(), 2)
+    engine = MagicMock(seen_media=["A song"], seen_apps=["firefox"], rules=[], error=None, context=None, active=None)
+    engine.watcher.errors, engine.watcher.only_on_plasma, engine.watcher.no_dbus_fast = {}, False, False
+    page = games.GamesPage(MagicMock(connected=True, zones=[1, 2], profiles=[MagicMock()] * 5), MagicMock(), MagicMock(), engine)
+    for button in (card.more, page.add_btn):
+        menu = button.menu()
+        for _ in range(5):
+            menu.popup(QPoint(10, 10))
+            app.processEvents()
+            assert menu.isVisible() and len(menu.actions()) >= 4  # the rules page fills its own each time
+            menu.close()
+            settle(app)
+        assert shiboken6.isValid(menu) and button.menu() is menu
+    assert card.copy_actions and all(shiboken6.isValid(a) for a in card.copy_actions.values())  # its submenu too
+    for w in (card, page.panel):
+        w.deleteLater()
+
+
+def test_a_plain_menu_is_always_given_to_a_button_or_the_tray():
+    """A QMenu that is built for one showing would be kept by its parent for good (chrome.Menu isn't).
+    The ones there are stay for a reason: each is handed to setMenu or setContextMenu."""
+    made = 0
+    for path in sorted(GUI.rglob("*.py")):
+        source = path.read_text()
+        for name in re.findall(r"^\s*([\w.]+) = QMenu\(", source, re.M):
+            made += 1
+            assert re.search(rf"\.set(Context)?Menu\({re.escape(name)}\)", source), f"{path.name}: {name}"
+        assert len(re.findall(r"\bQMenu\(", source)) == len(re.findall(r"^\s*[\w.]+ = QMenu\(", source, re.M)), path.name
+    assert made >= 3

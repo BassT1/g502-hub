@@ -406,7 +406,6 @@ class MainWindow(QMainWindow):
         menu.adjustSize()
         x = widget.width() - menu.sizeHint().width() if align_right else 0
         menu.popup(widget.mapToGlobal(QPoint(x, widget.height() + 6)))
-        self._menu = menu  # kept until the next one
 
     def _profile_menu(self):
         s = self.state
