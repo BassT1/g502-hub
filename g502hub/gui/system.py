@@ -57,7 +57,7 @@ def give_back_memory():
     """Hand the memory the app has freed back to the system.
 
     The C library keeps what a program frees, to use it again, and gives little back by itself: after the
-    window's pictures have gone that can be 100 MB the app won't need before the window opens again. Only
+    window's pictures have gone that is some 20 MB the app won't need before the window opens again. Only
     glibc has a call for it. With another C library, or if anything at all is in the way, nothing happens.
     """
     gc.collect()  # first what Python still holds in cycles

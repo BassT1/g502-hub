@@ -433,6 +433,29 @@ def test_closed_to_the_tray_the_window_gives_its_pictures_and_buffers_back(app, 
     window.deleteLater()
 
 
+def test_the_small_store_is_painted_once_so_the_desktop_lets_the_buffers_go(app, prefs, monkeypatch):
+    """Making the store one pixel large frees nothing on Wayland by itself: the buffers go when the store is
+    next painted, and a hidden window isn't painted. Without the empty paint all of them stay in the tray,
+    and nothing else here would notice."""
+    monkeypatch.setattr(app_mod, "RELEASE_AFTER_MS", 60_000)
+    window = Shell()
+    shown(app, window)
+    window.close()
+    settle(app)
+    store, calls = window.backingStore(), []
+
+    def noting(name, call):
+        return lambda *args: (calls.append((name, *args[:1])), call(*args))[1]
+
+    watched = SimpleNamespace(size=store.size, resize=noting("resize", store.resize),
+                              beginPaint=noting("begin", store.beginPaint), endPaint=noting("end", store.endPaint))
+    window.backingStore = lambda: watched
+    window.release()
+    assert [call[0] for call in calls] == ["resize", "begin", "end"] and calls[0][1] == QSize(1, 1)
+    del window.backingStore
+    window.deleteLater()
+
+
 @pytest.mark.parametrize("maximised", [False, True])
 def test_the_window_comes_back_from_the_tray_as_it_was(app, prefs, maximised):
     window = Shell()
@@ -600,7 +623,6 @@ def test_with_another_c_library_nothing_happens_and_nothing_fails(monkeypatch):
 
 def test_on_this_system_it_runs_as_it_is():
     assert system.give_back_memory() is None  # the real call, whatever C library the tests run on
-
 
 
 # ------------------------------------------------------------ numpy, only once it's needed
