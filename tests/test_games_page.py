@@ -270,6 +270,7 @@ IN_FRONT = "{name} is in front right now. The rule matches."
 CANT_TELL = ("G502 Hub can't tell from this file what its window is called. Open the program once, then pick it "
              "from “Recently in front”.")
 ALSO = "Also matches windows called {names}."
+SHARED = "Other programs' windows are called {name} too. The rule is on for all of them."
 
 
 def window(name):
@@ -787,6 +788,36 @@ def test_a_click_that_gives_no_program_stores_nothing(app, monkeypatch, nothing_
     first({"resourceClass": "kate"}, None)  # nor with no rule being edited
     assert page.pages.currentIndex() == 0
     engine.add.assert_not_called()
+
+
+def test_a_window_name_that_programs_share_is_said_to_be_shared(app, monkeypatch, nothing_real):
+    asked = nothing_real
+    tool = apps.App("org.example.tool", "Tool", classes=("org.example.tool", "java"), wmclass="java")
+    page, engine = picker(monkeypatch, [KATE, tool], seen=["python3", "org.kde.kate"], ctx=window("python3"))
+    page.click_btn.click()
+    asked[-1]({"resourceClass": "python3", "pid": 4242}, None)  # a Python tool without a window name of its own
+    assert page.pages.currentIndex() == 1 and (page.value.text(), page.editing.also) == ("python3", [])
+    # in front right now, but so is every other program that runs through Python: not "The rule matches."
+    assert page.value_hint.text() == SHARED.format(name="python3")
+    engine.context = window("g502-hub")
+    page._engine_changed()  # and it stays said, whatever is in front
+    assert page.value_hint.text() == SHARED.format(name="python3")
+    page.choose_btn.click()
+    row(page.recent_list, "python3").click()  # from "Recently in front": the same
+    assert page.value.text() == "python3" and page.value_hint.text() == SHARED.format(name="python3")
+    for name in ("electron", "Java", "python3.14", "steam_app_default", "steam_proton"):
+        page.value.setText(name)  # typed, seen or not
+        assert page.value_hint.text() == SHARED.format(name=name.lower()), name
+    page.choose_btn.click()
+    row(page.installed_list, "Tool").click()  # its launcher says its window is called as every Java program's
+    assert (page.value.text(), page.editing.also) == ("org.example.tool", ["java"])
+    assert page.value_hint.text() == SHARED.format(name="java")
+    page.value.setText("org.kde.kate")  # a name of its own: as before
+    assert page.value_hint.text() == SEEN.format(name="Kate")
+    page.value.setText("steam_app_570")
+    assert page.value_hint.text() == NOT_SEEN.format(name="steam_app_570")
+    page._save()  # a remark, not a refusal: the rule is theirs to make
+    assert engine.add.call_args.args[0].value == "steam_app_570"
 
 
 def test_clicking_a_window_is_offered_only_where_kwin_is(app, monkeypatch, nothing_real):

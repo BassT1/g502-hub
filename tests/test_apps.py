@@ -263,6 +263,15 @@ def test_runtimes_by_any_version():
         assert not apps.is_runtime(name), name
 
 
+def test_window_names_that_many_programs_share():
+    for name in ("python3", "Python3.14", " electron ", "java", "wine64", "steam_app_default", "steam_app_0",
+                 "Steam_Proton"):
+        assert apps.is_shared(name), name
+    for name in ("org.kde.kate", "kate", "steam_app_570", "steam_app_01", "steam", "konsole", "game.exe", "", None, 7):
+        assert not apps.is_shared(name), name
+    assert not any(apps.is_shared(value) for _, value, _ in GROUND_TRUTH)  # none of the user's working rules
+
+
 # ------------------------------------------------------------ the window classes to expect
 
 # The ten launchers behind the user's ten working rules: (file, the rule's value, the launcher's keys).

@@ -687,6 +687,10 @@ class GamesPage(Page):
             known = apps.for_class(self._listed, names[0])
             kind, name = None, known.name if known else self.value.text().strip()
         name = short(name)
+        shared = next((n for n in names if apps.is_shared(n)), None)
+        if shared:  # python3, electron, steam_app_default: seen or not, it isn't this program's alone
+            return self.tr("Other programs' windows are called {name} too. The rule is on for all of "
+                           "them.").format(name=short(shared))
         e = self.engine
         if e.context is not None and e.context.app.lower() in names:
             return self.tr("{name} is in front right now. The rule matches.").format(name=name)

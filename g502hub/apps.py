@@ -13,7 +13,7 @@ library only, and nothing is kept between calls.
 `seen` is the window classes that were in front lately (RulesEngine.seen_apps): a candidate among
 them is proven, and goes first. None of these raises for a file or a folder that is odd, missing or
 unreadable. The parts are there too: data_dirs(env), parse_desktop(path), exec_program(line),
-is_runtime(name).
+is_runtime(name), and is_shared(window class): do other programs' windows have this class too?
 
 What a Found is, by its `kind`:
 
@@ -73,6 +73,10 @@ RUNTIMES = {
 # Programs that are themselves, unless they are given something else to open or run
 WRAPPERS = {"konsole", "xterm", "gnome-terminal", "kgx", "ptyxis", "alacritty", "kitty", "foot", "wezterm",
             "xfce4-terminal", "tilix", "terminator", "systemsettings", "steam", "lutris", "heroic"}
+# Window classes that games share: Valve's Wine calls a game's window steam_app_<SteamAppId>, or
+# steam_proton without one, and launchers that start games outside Steam set that id to "default"
+# or 0 (read in Valve's Wine and in umu-launcher; not seen on a window here)
+SHARED_CLASSES = {"steam_app_default", "steam_app_0", "steam_proton"}
 # Folders where unrelated programs lie side by side, whatever leads to them
 SHARED_FOLDERS = {"bin", "sbin", "games", "libexec", "lib", "lib64", "lib32", "share"}
 
@@ -224,6 +228,16 @@ def is_runtime(name):
     name = os.path.basename(name).lower()
     bare = _THREADS.sub("", name)  # python3.14t: the build without the lock is as much Python
     return name in RUNTIMES or bare.rstrip("0123456789.").rstrip("-_") in RUNTIMES
+
+
+def is_shared(window_class):
+    """Do other programs' windows have this class too? A program without a window name of its own
+    gets the name of what runs it (python3, electron, java), and some games get one for all
+    (SHARED_CLASSES). A rule for such a class is on for all of them."""
+    if not isinstance(window_class, str):
+        return False
+    name = window_class.strip().lower()
+    return name in SHARED_CLASSES or ("/" not in name and is_runtime(name))
 
 
 def _is_wine(name):
