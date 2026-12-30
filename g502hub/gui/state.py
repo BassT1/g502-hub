@@ -143,6 +143,7 @@ class MouseState(QObject):
         self.profiles = []  # slot n is profiles[n - 1]
         self.empty = set()  # slots whose sector holds no valid profile (erased, or a bad CRC)
         self.factory = []
+        self._factory_of = None  # the mouse and firmware they were read from, if it says which mouse it is
         self.pages = {}  # sector -> bytes, for sectors that aren't profiles (onboard macros)
         self.active_slot = None
         self.host_buttons = 0  # how many buttons host mode can hand to the app; 0: no computer profiles
@@ -205,6 +206,7 @@ class MouseState(QObject):
             return
         self._loading = True
         self._host = None  # the job below puts the mouse on its own profile
+        kept, kept_of = self.factory, self._factory_of
 
         def job(dev):
             self.playing = None
@@ -218,19 +220,24 @@ class MouseState(QObject):
                 backup.save(backup.dump(dev))
                 dev.init_user_profiles()
                 directory = dev.read_directory()
-            rom = onboard.Directory.decode(dev.read_sector(ROM))
+            firmware = dev.firmware()
+            # Only a firmware update changes the factory profiles: the same mouse isn't asked for them again
+            factory, factory_of = kept, dev.unit and (dev.device_id, dev.unit, firmware)
+            if factory_of is None or factory_of != kept_of:
+                rom = onboard.Directory.decode(dev.read_sector(ROM))
+                factory = [dev.read_profile(e.sector) for e in rom.entries]
             dpi_ranges = dev.dpi_ranges()
             return {
                 "name": dev.name(), "model": dev.model, "device_id": dev.device_id,
                 "positions": dev.info.positions, "photo": dev.info.photo, "wireless": dev.wireless,
                 "connection": dev.connection,
                 "battery": dev.battery(),
-                "firmware": dev.firmware(), "info": dev.onboard_info(),
+                "firmware": firmware, "info": dev.onboard_info(),
                 "zones": dev.led_zones(), "dpi_range": dpi_range_summary(dpi_ranges),
                 "dpi_ranges": dpi_ranges,
                 "intervals": dev.report_intervals(), "directory": directory,
                 "profiles": [dev.read_profile(e.sector) for e in directory.entries],
-                "factory": [dev.read_profile(e.sector) for e in rom.entries],
+                "factory": factory, "factory_of": factory_of,
                 # Sectors that aren't profiles hold onboard macros (or nothing)
                 "pages": {n: dev.read_sector(n) for n in range(1, dev.onboard_info().sector_count)
                           if n not in {e.sector for e in directory.entries}},
@@ -270,6 +277,7 @@ class MouseState(QObject):
                     "intervals", "directory", "profiles", "factory", "dpi_index", "pages", "positions",
                     "photo", "wireless", "connection", "battery", "host_buttons"):
             setattr(self, key, data[key])
+        self._factory_of = data["factory_of"]
         self.active_slot = self.slot_of(data["active"])
         resume, was = self.active_key_wanted(), self.computer_id
         self.computer_id = None  # the mouse is on its own profile now

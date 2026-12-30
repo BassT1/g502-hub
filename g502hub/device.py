@@ -385,6 +385,7 @@ def _read_name(call):
 
 class G502:
     _paired_name = None  # through a receiver several models pair with: what the mouse calls itself
+    unit = None  # what tells this mouse from any other, once firmware() was read; None if it doesn't say
 
     _rgb_claimed = False  # 0x8071: whether we hold the lights (it refuses writes otherwise)
     _button_count = None  # 0x8110's, read once
@@ -496,7 +497,9 @@ class G502:
 
     def firmware(self):
         entities = []
-        for e in range(self._call(FW_VERSION, 0)[0]):
+        about = self._call(FW_VERSION, 0)
+        self.unit = bytes(about[1:5]) if any(about[1:5]) else None
+        for e in range(about[0]):
             r = self._call(FW_VERSION, 1, [e])
             prefix = r[1:4].decode(errors="replace").strip("\0 ")
             entities.append((r[0] & 0x0F, f"{prefix} {r[4]:02X}.{r[5]:02X}.B{int.from_bytes(r[6:8], 'big'):04X}"))

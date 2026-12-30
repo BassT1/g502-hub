@@ -708,6 +708,7 @@ class WiredMemory:
         self.sectors |= {int(k, 16): bytes.fromhex(v) for k, v in fixture["sectors"].items()} | factory
         self.description, self.size = bytes.fromhex(fixture["description"]), fixture["sector_size"]
         self.gone, self.asked = False, []
+        self.unit, self.version = b"\x12\x34\x56\x78", 0x69
 
     def answer(self, feature, fn, p):
         if self.gone:
@@ -718,7 +719,8 @@ class WiredMemory:
                 sector, offset = int.from_bytes(p[:2], "big"), int.from_bytes(p[2:4], "big")
                 return self.sectors[sector][offset:offset + 16]
             return {0: self.description, 2: b"\1", 4: b"\0\1", 11: b"\1"}[fn]
-        return {(device.FW_VERSION, 0): b"\1", (device.FW_VERSION, 1): b"\0U1 \x69\0\0\x09",
+        return {(device.FW_VERSION, 0): b"\1" + self.unit,
+                (device.FW_VERSION, 1): b"\0U1 " + bytes([self.version, 0, 0, 9]),
                 (device.DEVICE_NAME, 0): b"\4", (device.DEVICE_NAME, 1): b"G502"[p[0]:] if p else b"",
                 (device.ADJUSTABLE_DPI, 1): bytes.fromhex("00 00 64 e0 32 64 00"),
                 (device.REPORT_RATE, 0): b"\x8b"}[feature, fn]
@@ -764,6 +766,12 @@ def connect(monkeypatch, tmp_path):
 
     def read(mouse, state=None):
         """state: one that has been running, and gets its mouse back or another one."""
+        if state is not None and state.connected:
+            plugged[-1].gone = True
+            state._poll()
+            state.bridge.wait_idle()
+            assert not state.connected
+            plugged[-1].gone = False
         plugged.append(mouse)
         mouse.asked.clear()
         if state is None:
@@ -789,3 +797,50 @@ def test_a_connection_reads_each_part_of_the_memory_once(connect, make):
     assert [p.raw for p in state.profiles] == [mouse.sectors[n] for n in range(1, 6)]
     assert [p.raw for p in state.factory] == [mouse.sectors[n] for n in sorted(mouse.sectors) if n > device.ROM]
     assert all(state.pages[n] == mouse.sectors[n] for n in state.pages)
+
+
+def everything_read(state):
+    return ([p.raw for p in state.profiles], [p.raw for p in state.factory], state.pages, state.directory.raw,
+            state.firmware, state.info, state.active_slot, state.dpi_index, state.empty)
+
+
+@pytest.mark.parametrize("make", [hero_memory, x_plus_memory])
+def test_a_mouse_that_comes_back_keeps_its_factory_profiles(connect, make):
+    """They're in its firmware. Everything else may have been changed on another computer meanwhile."""
+    mouse = make()
+    state = connect(mouse)
+    first, asked = everything_read(state), list(mouse.asked)
+    connect(mouse, state)
+    assert mouse.memory() == {n: 1 for n in range(16)}
+    rom = [a for a in asked if a[:2] == (device.ONBOARD_PROFILES, 5) and a[2][0] == 1]
+    assert len(rom) == 16 * len([n for n in mouse.sectors if n >= device.ROM])
+    assert sorted(mouse.asked + rom) == sorted(asked)  # nothing else is missing, and nothing new is asked
+    assert everything_read(state) == first
+    profile = onboard.Profile.decode(mouse.sectors[2])
+    profile.name = "Elsewhere"
+    mouse.sectors |= {2: profile.encode(), 9: onboard.seal(b"\x01" * 255)}  # and a macro
+    connect(mouse, state)
+    assert state.profiles[1].name == "Elsewhere" and state.pages[9] == mouse.sectors[9]
+    mouse.asked.clear()
+    assert everything_read(connect(mouse)) == everything_read(state)  # as the app sees it when it starts
+
+
+@pytest.mark.parametrize("other", ["unit", "firmware", "model", "a mouse that doesn't say which it is"])
+def test_any_other_mouse_has_its_factory_profiles_read(connect, other):
+    """Also one of the same model, and the same one after a firmware update."""
+    mouse, second = x_plus_memory(), x_plus_memory()
+    second.sectors[0x0102] = second.sectors[0x0101].replace(bytes.fromhex("2003"), bytes.fromhex("9001"), 1)  # 800, 400 DPI
+    assert second.sectors[0x0102] != mouse.sectors[0x0102]
+    if other == "unit":
+        second.unit = b"\x12\x34\x56\x79"
+    elif other == "firmware":
+        second.version += 1
+    elif other == "model":
+        second = hero_memory()
+    else:
+        mouse.unit = second.unit = bytes(4)
+    state = connect(mouse)
+    for plugged in (second, mouse, second):
+        connect(plugged, state)
+        assert plugged.memory() == {n: 1 for n in plugged.sectors}
+        assert [p.raw for p in state.factory] == [plugged.sectors[n] for n in sorted(plugged.sectors) if n > device.ROM]
