@@ -5,9 +5,10 @@ import pytest
 
 pytest.importorskip("PySide6")
 from PySide6.QtCore import QRect, Qt
-from PySide6.QtGui import QImage
+from PySide6.QtGui import QColor, QImage, QImageWriter
 from PySide6.QtWidgets import QApplication, QWidget
 
+from g502hub import device
 from g502hub.gui import mouse_view, photo, system, widgets
 from g502hub.onboard import LedEffect
 
@@ -52,6 +53,36 @@ def test_the_photo_is_prepared_only_where_the_lights_are(app):
         a = np.frombuffer(mask.constBits(), np.uint8).reshape(mask.height(), mask.bytesPerLine() // 4, 4)
         assert np.array_equal(a[:, :mask.width(), 3], want_alphas[zone])
     assert any(alpha.any() for alpha in want_alphas.values())  # the test image did light some up
+
+
+def test_a_photo_that_is_not_there_is_not_asked_of_qt(app, tmp_path, monkeypatch):
+    """Looking for a reader for a missing file, Qt loads all its picture formats, video codecs and all."""
+    asked = []
+    monkeypatch.setattr(photo, "DATA_DIR", tmp_path / "never made")
+    monkeypatch.setattr(photo, "QImage", lambda *args: asked.append(args))
+    assert [photo.load_image(p) for p in photo.PHOTOS.values()] == [None] * len(photo.PHOTOS)
+    assert photo.load_image() is None and asked == []
+
+
+@pytest.mark.parametrize("model", device.ALL_MODELS, ids=lambda m: m.slug)
+@pytest.mark.parametrize("kind", ["PNG", "WEBP", "JPG"])
+def test_the_photo_of_every_mouse_loads_whatever_format_it_was_saved_in(app, tmp_path, monkeypatch, model, kind):
+    if kind.lower().encode() not in QImageWriter.supportedImageFormats():
+        pytest.skip(f"this Qt doesn't write {kind}")
+    monkeypatch.setattr(photo, "DATA_DIR", tmp_path)
+    wanted = photo.PHOTOS[model.photo]
+    image = QImage(*wanted.size, QImage.Format.Format_RGB32)
+    image.fill(QColor(200, 30, 60))
+    assert image.save(str(wanted.path), kind)
+    loaded = photo.load_image(wanted)
+    assert (loaded.width(), loaded.height()) == wanted.size
+    seen = loaded.pixelColor(300, 500)
+    assert all(abs(a - b) <= 8 for a, b in zip(seen.getRgb(), (200, 30, 60, 255)))
+    # a damaged copy, or one of another size, still counts as no photo
+    image.scaled(100, 100).save(str(wanted.path), kind)
+    assert photo.load_image(wanted) is None
+    wanted.path.write_bytes(b"cut short")
+    assert photo.load_image(wanted) is None
 
 
 def test_color_pickers_share_one_drawn_wheel(app):

@@ -81,6 +81,8 @@ def download(photo=HERO_PHOTO):
 
 def load_image(photo=HERO_PHOTO):
     """The downloaded photo, or None if it isn't there (or is damaged)."""
+    if not os.path.isfile(photo.path):  # asked for a file that isn't there, Qt loads every picture format it has
+        return None
     image = QImage(str(photo.path))
     if image.isNull() or (image.width(), image.height()) != photo.size:
         return None
