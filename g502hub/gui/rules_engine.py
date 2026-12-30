@@ -192,7 +192,9 @@ class RulesEngine(QObject):
     def _show_profile(self, rule):
         """Switch to the profile a rule wants, or back once none does."""
         s, target = self.state, self.target(rule)
-        self._waiting = not s.connected and (target or self._before) is not None
+        # Not target: until a mouse has been read, nobody knows whether the rule's profile is for it
+        wanted = rule is not None and (rule.profile or rule.slot)
+        self._waiting = not s.connected and bool(wanted or self._before is not None)
         if not s.connected:
             return
         if target:

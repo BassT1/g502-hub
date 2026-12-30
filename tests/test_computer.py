@@ -631,8 +631,8 @@ def app():
 
 
 @pytest.fixture
-def rig(app, monkeypatch):
-    r = Rig(app, monkeypatch, HostG502())
+def rig(app, monkeypatch, request):
+    r = Rig(app, monkeypatch, getattr(request, "param", HostG502)())
     yield r
     r.stop()
 
@@ -1668,6 +1668,68 @@ def test_a_rule_waits_for_the_mouse(rig, rules):
     rig.settle(lambda: rig.state.connected)
     rules.tick(GAME)
     assert rig.state.active_key == key
+
+
+class XPlus(HostG502):
+    """Not a HERO, which is what the app takes the mouse for until it has read it."""
+
+    def __init__(self):
+        super().__init__()
+        self.product_id = 0xC095
+
+
+@pytest.mark.parametrize("rig", [HostG502, XPlus], indirect=True)
+@pytest.mark.parametrize("wants", ["profile", "slot", "a deleted profile", "nothing"])
+def test_a_rule_that_matches_before_the_first_read(rig, rules, wants):
+    """The app starts with a game in front: its rule is on at the first look, seconds before a mouse
+    behind a receiver has been read."""
+    mine, game = rig.add("Desk"), rig.add("Game")
+    rig.turn_on(mine)
+    if wants == "a deleted profile":
+        rig.state.remove_computer_profile(game)
+    rig.stop()
+    rig.uinput = Uinput()
+    rig.state = rules.state = state_module.MouseState()
+    rig.engine = macro_engine.MacroEngine(rig.state, SimpleNamespace(typing=lambda c: None))
+    rules.rules = [Rule("Any", "game", "any", lighting="game", slot=3 if wants == "slot" else None,
+                        profile=game if "profile" in wants else None)]
+    rules.tick(GAME)
+    rules.tick(GAME)
+    assert rules.active is not None and not rig.state.connected
+    rig.state.load()
+    rig.settle()
+    rules.tick(GAME)
+    assert rig.state.active_key == {"profile": game, "slot": 3}.get(wants, mine)
+    switched = []
+    rig.state.activeChanged.connect(lambda: switched.append(rig.state.active_key))
+    rules.tick(GAME)
+    assert switched == [] and rules.active is not None  # once is enough
+    rules.tick(DESKTOP)
+    rules.tick(DESKTOP, rules_engine.GRACE_S - 0.1)
+    assert switched == [] and rules.active is not None
+    rules.tick(DESKTOP, 0.2)  # it ends when it would have
+    assert rules.active is None and rig.state.active_key == mine
+    assert switched == ([mine] if wants in ("profile", "slot") else [])
+
+
+@pytest.mark.parametrize("rig", [HostG502, XPlus], indirect=True)
+def test_a_rule_over_before_the_first_read_changes_nothing(rig, rules):
+    mine, game = rig.add("Desk"), rig.add("Game")
+    rig.turn_on(mine)
+    rig.stop()
+    rig.uinput = Uinput()
+    rig.state = rules.state = state_module.MouseState()
+    rig.engine = macro_engine.MacroEngine(rig.state, SimpleNamespace(typing=lambda c: None))
+    switched = []
+    rig.state.activeChanged.connect(lambda: switched.append(rig.state.active_key))
+    rules.rules = [Rule("Any", "game", "any", profile=game)]
+    rules.tick(GAME)
+    rules.ended()
+    assert rules.active is None and not rig.state.connected
+    rig.state.load()
+    rig.settle()
+    rules.tick(DESKTOP)
+    assert switched == [mine] and rig.state.active_key == mine
 
 
 def test_a_game_that_ends_while_the_mouse_is_away(rig, rules):
