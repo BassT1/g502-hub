@@ -1015,6 +1015,7 @@ class MainWindow(QMainWindow):
             store.resize(QSize(1, 1))
             store.beginPaint(QRegion(0, 0, 1, 1))  # Wayland lets the buffers go when the store is next painted
             store.endPaint()
+        system.give_back_memory()
 
     def closeEvent(self, e):
         prefs = settings.load()

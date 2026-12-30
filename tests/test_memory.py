@@ -1,4 +1,5 @@
-"""What the app gives back: a menu when it closes, the window's pictures and buffers in the tray."""
+"""What the app gives back: a menu when it closes; in the tray the window's pictures and buffers, and what
+the C library kept of them."""
 
 import os
 import re
@@ -18,7 +19,7 @@ from PySide6.QtWidgets import (QApplication, QDialog, QMainWindow, QMenu, QVBoxL
                                QWidgetAction)
 
 from g502hub import scripts  # noqa: E402
-from g502hub.gui import app as app_mod, chrome  # noqa: E402
+from g502hub.gui import app as app_mod, chrome, system  # noqa: E402
 from g502hub.gui.mouse_view import MouseView  # noqa: E402
 from g502hub.rules import Rule  # noqa: E402
 
@@ -421,8 +422,14 @@ def test_closed_to_the_tray_the_window_gives_its_pictures_and_buffers_back(app, 
     settle(app)
     assert window.isHidden() and window.kept() == (True, True, True, True)  # not in the middle of closing
     assert window.log == ["page", "leds"]  # it stays in the tray: nothing quits
+    handed_back = []
+    monkeypatch.setattr(system, "give_back_memory", lambda: handed_back.append(window.kept()))
     window.release()  # the moment later
     assert window.kept() == (False, False, False, False) and window.backingStore().size() == QSize(1, 1)
+    assert handed_back == [(False, False, False, False)]  # and then the C library gives back what it kept of them
+    window.show()
+    window.release()
+    assert len(handed_back) == 1  # an open window is left alone altogether
     window.deleteLater()
 
 
@@ -557,3 +564,40 @@ def test_a_menu_or_a_dialog_left_open_is_left_alone(app, prefs):
     assert not shiboken6.isValid(menu)
     assert shown(app, window, window._show_window) == before and reference.isVisible()
     window.deleteLater()
+
+
+# ------------------------------------------------------------ what the C library kept
+
+class Libc:
+    """glibc as far as the app uses it."""
+
+    def __init__(self, calls):
+        self.malloc_trim = lambda pad: calls.append(("malloc_trim", pad)) or 1
+
+
+def test_freed_memory_is_handed_back_to_the_system(monkeypatch):
+    calls = []
+    monkeypatch.setattr(system.gc, "collect", lambda: calls.append("gc") or 0)
+    monkeypatch.setattr(system.ctypes, "CDLL", lambda name: calls.append(("CDLL", name)) or Libc(calls))
+    assert system.give_back_memory() is None
+    # Python's own garbage first, then the C library the app already runs on (no name: none is loaded for it)
+    assert calls == ["gc", ("CDLL", None), ("malloc_trim", 0)]
+
+
+def test_with_another_c_library_nothing_happens_and_nothing_fails(monkeypatch):
+    def no_such_library(name):
+        raise OSError("no C library by that name")
+
+    def broken(pad):
+        raise ValueError("not this one")
+    for cdll in (lambda name: SimpleNamespace(),  # musl, BSD: no malloc_trim
+                 no_such_library,
+                 lambda name: SimpleNamespace(malloc_trim=broken),
+                 lambda name: SimpleNamespace(malloc_trim=None)):
+        monkeypatch.setattr(system.ctypes, "CDLL", cdll)
+        assert system.give_back_memory() is None
+
+
+def test_on_this_system_it_runs_as_it_is():
+    assert system.give_back_memory() is None  # the real call, whatever C library the tests run on
+
