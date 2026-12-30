@@ -18,6 +18,7 @@ TICK_MS = 300
 GRACE_S = 1.0
 GRACE_MAX_S = 3.0
 MEDIA_GRACE_S = 3.0
+SEEN_SESSION = 512  # window classes remembered since the app started (the newest stay)
 
 
 def grace_from(value):
@@ -45,6 +46,9 @@ class RulesEngine(QObject):
         self.error = None
         self.seen_apps = []    # recently active window classes, newest first
         self.seen_media = []   # recently playing media titles, newest first
+        # Every window class that was in front since the app started, lower case, for the editor's
+        # "has been in front" line (seen_apps is only the few the menus offer). The oldest first.
+        self.seen_session = {}
         self._before = None  # the profile to go back to when a rule that switched profiles ends
         self._ours = None  # the profile that rule switched to
         self._waiting = False  # there's a profile to switch to or go back to, but the mouse isn't there
@@ -115,6 +119,7 @@ class RulesEngine(QObject):
         if ctx != self.context:
             self.context = ctx
             self._remember(self.seen_apps, ctx.app)
+            self._saw(ctx.app)
             for m in ctx.media:
                 if m.status == "Playing":
                     self._remember(self.seen_media, m.title)
@@ -166,6 +171,15 @@ class RulesEngine(QObject):
                 seen.remove(value)
             seen.insert(0, value)
             del seen[keep:]
+
+    def _saw(self, app):
+        """Note a window class as seen in this session: the newest last, the oldest dropped."""
+        app = app.strip().lower()
+        if app:
+            self.seen_session.pop(app, None)
+            self.seen_session[app] = None
+            while len(self.seen_session) > SEEN_SESSION:
+                del self.seen_session[next(iter(self.seen_session))]
 
     def target(self, rule):
         """The key of the profile a rule switches to, or None (also when it was deleted)."""

@@ -7,7 +7,9 @@ import pytest
 pytest.importorskip("PySide6")
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from g502hub import context  # noqa: E402
+from g502hub import apps, context, settings  # noqa: E402
+from g502hub.gui import system  # noqa: E402
+from g502hub.gui.pages import games  # noqa: E402
 from g502hub.gui.pages.games import GamesPage, RuleCard  # noqa: E402
 from g502hub.rules import Rule  # noqa: E402
 
@@ -17,9 +19,23 @@ def app():
     return QApplication.instance() or QApplication([])
 
 
-def page_with(rules, ctx=None, active=None, grace_s=1.0):
-    engine = MagicMock(seen_media=[], seen_apps=[], rules=rules, error=None, context=ctx, active=active,
-                       grace_s=grace_s)
+@pytest.fixture(autouse=True)
+def nothing_real(monkeypatch, tmp_path):
+    """No test here reads this computer's programs or games, asks its KWin for a click, opens a file
+    dialog, shows a popup or writes the real settings. What was asked of KWin is the fixture's value."""
+    asked = []
+    monkeypatch.setattr(settings, "PATH", tmp_path / "settings.json")
+    monkeypatch.setattr(apps, "scan", lambda **kw: [])
+    monkeypatch.setattr(context, "installed_games", lambda: [])
+    monkeypatch.setattr(system, "pick_window", lambda done, **kw: asked.append(done))
+    monkeypatch.setattr(system, "show_osd", lambda *a, **kw: False)
+    monkeypatch.setattr(games.QFileDialog, "getOpenFileName", lambda *a, **kw: ("", ""))
+    return asked
+
+
+def page_with(rules, ctx=None, active=None, grace_s=1.0, seen=()):
+    engine = MagicMock(seen_media=[], seen_apps=list(seen), seen_session=set(seen), rules=rules, error=None,
+                       context=ctx, active=active, grace_s=grace_s)
     engine.watcher.errors, engine.watcher.only_on_plasma, engine.watcher.no_dbus_fast = {}, False, False
     state = MagicMock(connected=True, zones=[1, 2], profiles=[MagicMock()] * 5)
     page = GamesPage(state, MagicMock(), MagicMock(), engine)
@@ -215,3 +231,595 @@ def test_a_long_name_for_the_wait_doesnt_widen_the_panel(app):
     assert page.grace_hint.text().startswith("Wartezeit") and page.grace.toolTip().startswith("Etwa dreimal")
     assert page.grace.minimumSizeHint().width() <= PANEL_WIDTH - 64  # the panel less its margins
     assert page.panel.widget().minimumSizeHint().width() <= PANEL_WIDTH
+
+
+# ------------------------------------------------------------ choosing a program
+
+KATE = apps.App("org.kde.kate", "Kate", "Advanced Text Editor", "", "kate", ("org.kde.kate", "kate"))
+DISCORD = apps.App("com.discordapp.Discord", "Discord", "Chat", "", "discord", ("com.discordapp.discord", "discord"),
+                   wmclass="discord")
+DOTA = apps.App("Dota 2", "Dota 2", classes=("steam_app_570",), steam_appid="570")
+HTOP = apps.App("htop", "Htop", "Process Viewer", program="htop", classes=("htop",), terminal=True)
+PROGRAMS = [DISCORD, DOTA, HTOP, KATE]
+NOT_SEEN = "Not seen yet. Open {name} once and come back: this line then tells you whether the rule matches."
+SEEN = "{name} has been in front since G502 Hub started. The rule matches."
+IN_FRONT = "{name} is in front right now. The rule matches."
+CANT_TELL = ("G502 Hub can't tell from this file what its window is called. Open the program once, then pick it "
+             "from “Recently in front”.")
+
+
+def window(name):
+    return context.Context(app=name, title="", pid=None, game=None, media=())
+
+
+def picker(monkeypatch, programs=PROGRAMS, **how):
+    """The page with "+ New rule > For a program…" chosen: the picker, for a new rule."""
+    monkeypatch.setattr(apps, "scan", lambda **kw: list(programs))
+    page, engine = page_with([], **how)
+    page._fill_add_menu()
+    next(a for a in page.add_menu.actions() if a.text() == "For a program…").trigger()
+    return page, engine
+
+
+def row(rows, name):
+    return next(b for b in rows.group.buttons() if b.text() == name)
+
+
+def shown(rows):
+    return [b.text() for b in rows.group.buttons() if not b.isHidden()]
+
+
+def browse(monkeypatch, page, path):
+    monkeypatch.setattr(games.QFileDialog, "getOpenFileName", lambda *a, **kw: (str(path), ""))
+    page.browse_btn.click()
+
+
+def program_file(path, text="#!/bin/sh\n"):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    path.chmod(0o755)
+    return path
+
+
+def test_a_program_is_chosen_from_the_installed_ones(app, monkeypatch):
+    page, engine = picker(monkeypatch)
+    assert page.pages.currentIndex() == 2 and page.editing.trigger == "app" and page.editing_new
+    assert shown(page.installed_list) == ["Discord", "Dota 2", "Kate"]  # not Htop: its window is the terminal's
+    assert row(page.installed_list, "Kate").hint == "org.kde.kate"  # the window class, in faint text
+    row(page.installed_list, "Kate").click()
+    assert page.pages.currentIndex() == 1  # back in the editor, with the program in the rule
+    assert (page.name.text(), page.value.text(), page.editing.also) == ("Kate", "org.kde.kate", ["kate"])
+    assert not page.choose_btn.isHidden() and page.value_hint.text() == NOT_SEEN.format(name="Kate")
+    page._save()
+    rule = engine.add.call_args.args[0]
+    assert (rule.name, rule.trigger, rule.value, rule.also) == ("Kate", "app", "org.kde.kate", ["kate"])
+    assert rule.matches(window("org.kde.kate")) and rule.matches(window("kate"))  # on Wayland and under X11
+    assert page.pages.currentIndex() == 0
+
+
+def test_going_back_from_the_picker_changes_nothing(app, monkeypatch):
+    page, engine = picker(monkeypatch)
+    page.back_btn.click()
+    assert page.pages.currentIndex() == 1 and page.name.text() == "New rule" and page.value.text() == ""
+    assert page.editing.also == [] and page.value_hint.text() == "Choose a program, or type its window class."
+    page._save()  # nothing to look for yet
+    engine.add.assert_not_called()
+
+
+def test_a_rule_keeps_its_own_name_and_a_seen_window_goes_first(app, monkeypatch):
+    monkeypatch.setattr(apps, "scan", lambda **kw: list(PROGRAMS))
+    mine = Rule("Writing", "app", "org.kde.kate", slot=2, also=["kate"])
+    page, engine = page_with([mine], seen=["discord"])
+    page.edit(mine)
+    page.choose_btn.click()
+    assert row(page.installed_list, "Kate").isChecked() and not row(page.installed_list, "Discord").isChecked()
+    row(page.installed_list, "Discord").click()
+    # Discord's window was in front as "discord": that name is proven, so it's the one the rule shows
+    assert (page.name.text(), page.value.text(), page.editing.also) == ("Writing", "discord", ["com.discordapp.discord"])
+    assert page.value_hint.text() == SEEN.format(name="Discord")
+    page._save()
+    saved = engine.update.call_args.args[0]
+    assert (saved.id, saved.name, saved.value, saved.also) == (mine.id, "Writing", "discord", ["com.discordapp.discord"])
+    for name in ("org.kde.kate", "New rule", "Rule", ""):  # names nobody chose give way to the program's
+        page.edit(Rule(name, "app", "org.kde.kate"), new=True)
+        page.choose_btn.click()
+        row(page.installed_list, "Kate").click()
+        assert page.name.text() == "Kate"
+        page.choose_btn.click()
+        row(page.installed_list, "Discord").click()
+        assert page.name.text() == "Discord"  # and so does the name the last choice gave it
+
+
+def test_typing_over_a_chosen_program_drops_its_other_names(app, monkeypatch):
+    monkeypatch.setattr(apps, "scan", lambda **kw: list(PROGRAMS))
+    mine = Rule("Writing", "app", "org.kde.kate", slot=2, also=["kate"])
+    page, engine = page_with([mine])
+
+    def saved():
+        page._save()
+        rule = engine.update.call_args.args[0]
+        return rule.trigger, rule.value, rule.also
+
+    page.edit(mine)
+    page.name.setText("Notes")  # the field left alone: the other names stay
+    assert saved() == ("app", "org.kde.kate", ["kate"])
+    page.edit(mine)
+    page.value.setText("mpv")
+    assert page.value_hint.text() == NOT_SEEN.format(name="mpv")
+    assert saved() == ("app", "mpv", [])
+    page.edit(mine)
+    page.recent.addItem("vlc", "vlc")  # picked from "Recently seen…"
+    page.recent.activated.emit(page.recent.count() - 1)
+    assert saved() == ("app", "vlc", [])
+    page.edit(mine)
+    page.value.setText("mpv")
+    page.value.setText(" Org.KDE.Kate ")  # typed back, whatever the case: they're that name's again
+    assert saved() == ("app", "Org.KDE.Kate", ["kate"])
+    page.edit(mine)
+    page.trigger.set_value("title")  # another kind of rule has no use for them
+    page.trigger.changed.emit("title")
+    assert page.choose_btn.isHidden()  # and no programs to choose from
+    assert saved() == ("title", "org.kde.kate", [])
+    page.edit(mine)
+    page.choose_btn.click()
+    row(page.installed_list, "Discord").click()
+    page.value.setText("discord")  # the name of its other window, typed: alone
+    assert saved() == ("app", "discord", [])
+
+
+def test_the_line_under_the_app_says_whether_its_window_was_seen(app, monkeypatch):
+    page, engine = picker(monkeypatch, ctx=window("g502-hub"))
+    row(page.installed_list, "Kate").click()
+    assert page.value_hint.text() == NOT_SEEN.format(name="Kate")  # which doesn't say the rule is wrong
+    engine.seen_session = {"kate"}  # its X11 window was in front: the rule's other name counts
+    page._engine_changed()
+    assert page.value_hint.text() == SEEN.format(name="Kate")
+    engine.context = window("org.kde.kate")
+    page._engine_changed()
+    assert page.value_hint.text() == IN_FRONT.format(name="Kate")
+    page.value.setText("mpv")  # typed: only what the field says counts now
+    assert page.value_hint.text() == NOT_SEEN.format(name="mpv")
+    engine.seen_apps = ["MPV"]
+    page._engine_changed()
+    assert page.value_hint.text() == SEEN.format(name="mpv")
+    engine.context = window("mpv")
+    page._engine_changed()
+    assert page.value_hint.text() == IN_FRONT.format(name="mpv")
+    page.value.setText("discord")  # a typed name the installed programs know is called by its program's
+    assert page.value_hint.text() == NOT_SEEN.format(name="Discord")
+    page.value.setText("some.exe")  # a Windows program, wherever the name came from
+    assert page.value_hint.text().startswith("Matches a Windows program started with Wine.")
+    page.value.setText("")
+    assert page.value_hint.text() == "Choose a program, or type its window class."
+    page._save()
+    assert page.value_hint.text() == "Type what to look for first."
+    page._engine_changed()  # another window in front doesn't wipe what's wrong
+    assert page.value_hint.text() == "Type what to look for first."
+    page.value.setText("k")
+    assert page.value_hint.text() == NOT_SEEN.format(name="k")
+    page.trigger.set_value("media")  # only an app has this line
+    page.trigger.changed.emit("media")
+    media = page.value_hint.text()
+    page._engine_changed()
+    assert page.value_hint.text() == media and "playing" in media
+    page.trigger.set_value("app")
+    page.trigger.changed.emit("app")
+    engine.watcher.only_on_plasma = True  # where no rule for an app can work, it says that instead
+    page._engine_changed()
+    assert "KDE Plasma" in page.value_hint.text()
+
+
+def test_the_line_follows_what_the_engine_sees(app, monkeypatch):
+    from types import SimpleNamespace
+    from g502hub.gui.rules_engine import RulesEngine
+    monkeypatch.setattr(apps, "scan", lambda **kw: [KATE])
+    engine = RulesEngine(MagicMock(connected=True, heading_key=1), MagicMock())
+    front = SimpleNamespace(now=window("g502-hub"))
+    engine.watcher = SimpleNamespace(current=lambda: front.now, errors={}, only_on_plasma=False, no_dbus_fast=False)
+    page = GamesPage(MagicMock(connected=True, zones=[1, 2], profiles=[MagicMock()] * 5), MagicMock(), MagicMock(),
+                     engine)
+
+    def see(name):
+        front.now = window(name)
+        engine._tick()  # which says `changed`, as the running app does three times a second
+
+    see("g502-hub")
+    page._new_for_program()
+    row(page.installed_list, "Kate").click()
+    assert page.value_hint.text() == NOT_SEEN.format(name="Kate")
+    see("kate")
+    assert page.value_hint.text() == IN_FRONT.format(name="Kate")
+    for n in range(20):  # long ago by now: no longer among the few the menus offer
+        see(f"other{n}")
+    see("g502-hub")
+    assert "kate" not in engine.seen_apps and page.value_hint.text() == SEEN.format(name="Kate")
+
+
+def test_the_search_finds_a_program_by_name_class_or_kind(app, monkeypatch):
+    page, _ = picker(monkeypatch, seen=["org.kde.kate", "steam_app_default"])
+    rows = page.installed_list
+    assert shown(page.recent_list) == ["Kate", "steam_app_default"] and shown(rows) == ["Discord", "Dota 2", "Kate"]
+    assert page.search.placeholderText() == "Search your programs" and page.no_program.isHidden()
+    page.search.setText("disc")  # a name
+    assert shown(rows) == ["Discord"] and shown(page.recent_list) == []
+    assert page.recent_heading.isHidden() and not page.installed_heading.isHidden()
+    page.search.setText("ORG.KDE")  # a window class
+    assert shown(rows) == ["Kate"] and shown(page.recent_list) == ["Kate"] and not page.recent_heading.isHidden()
+    page.search.setText("text editor")  # what kind of program it is
+    assert shown(rows) == ["Kate"]
+    page.search.setText("steam_app")
+    assert shown(rows) == ["Dota 2"] and shown(page.recent_list) == ["steam_app_default"]
+    page.search.setText("zzz")
+    assert shown(rows) == [] and shown(page.recent_list) == []
+    assert page.recent_heading.isHidden() and page.installed_heading.isHidden() and not page.no_program.isHidden()
+    assert page.no_program.text() == "No program matches. Open it once, then look under “Recently in front”."
+    page.search.setText("")
+    assert shown(rows) == ["Discord", "Dota 2", "Kate"] and page.no_program.isHidden()
+    assert page.installed_list is rows  # the rows are hidden and shown, not made again
+    page.search.setText("disc")
+    page.back_btn.click()
+    page.choose_btn.click()
+    assert page.search.text() == "" and shown(rows) == ["Discord", "Dota 2", "Kate"]  # opened afresh
+
+
+def test_recently_in_front_lists_what_was_seen_but_not_g502_hub(app, monkeypatch):
+    page, engine = picker(monkeypatch, seen=["g502-hub", "discord", "steam_app_default"])
+    assert [(b.text(), b.hint) for b in page.recent_list.group.buttons()] == [
+        ("Discord", "discord"), ("steam_app_default", "")]  # a program's name where a launcher has that window
+    recent = page.recent_list
+    page._engine_changed()
+    assert page.recent_list is recent  # nothing new was in front: the rows stay as they are
+    page.search.setText("kate")
+    engine.seen_apps.insert(0, "org.kde.kate")  # opened meanwhile, as the page tells people to
+    page._engine_changed()
+    assert shown(page.recent_list) == ["Kate"] and page.recent_list is not recent  # and the search still holds
+    page.search.setText("")
+    row(page.recent_list, "Discord").click()
+    assert (page.name.text(), page.value.text(), page.editing.also) == ("Discord", "discord", ["com.discordapp.discord"])
+    assert page.value_hint.text() == SEEN.format(name="Discord")
+    page.choose_btn.click()
+    assert row(page.recent_list, "Discord").isChecked()  # what the rule has now
+    row(page.recent_list, "steam_app_default").click()  # a window no launcher knows: its class, as seen
+    assert (page.name.text(), page.value.text(), page.editing.also) == ("steam_app_default", "steam_app_default", [])
+
+
+def test_programs_are_named_in_the_apps_language_and_read_when_the_picker_opens(app, monkeypatch):
+    asked, found = [], [KATE]
+    monkeypatch.setattr(apps, "scan", lambda **kw: asked.append(kw) or list(found))
+    settings.update(language="de")
+    page, _ = page_with([Rule("Edit", "app", "kate")])
+    page.edit(page.engine.rules[0])
+    assert asked == []  # neither the page nor the editor reads them
+    page.choose_btn.click()
+    assert asked == [{"language": "de"}]  # the app's own language, whatever the system's is
+    rows = page.installed_list
+    page.back_btn.click()
+    page.choose_btn.click()
+    assert len(asked) == 2 and page.installed_list is rows  # read again, and nothing new: the rows are kept
+    found.insert(0, DISCORD)  # installed meanwhile
+    page.back_btn.click()
+    page.choose_btn.click()
+    assert shown(page.installed_list) == ["Discord", "Kate"] and page.installed_list is not rows
+
+
+def test_a_steam_game_chosen_as_a_program_becomes_a_game_rule(app, monkeypatch):
+    page, engine = picker(monkeypatch)
+    row(page.installed_list, "Dota 2").click()
+    assert page.pages.currentIndex() == 1 and page.trigger.value() == "game"
+    assert page.game_box.currentData() == "570" and page.game_box.currentText() == "Dota 2"
+    assert page.value_hint.text() == "Dota 2 is a Steam game. The rule now watches for the game."
+    assert page.name.text() == "Dota 2" and page.value.isHidden() and page.choose_btn.isHidden()
+    page._save()
+    rule = engine.add.call_args.args[0]
+    assert (rule.name, rule.trigger, rule.value, rule.also) == ("Dota 2", "game", "570", [])
+
+
+def test_browsing_for_a_windows_program_says_it_fits_wine_only(app, monkeypatch, tmp_path):
+    page, engine = picker(monkeypatch)
+    assert page.browse_btn.text() == "Browse for a file…"
+    page.browse_btn.click()  # the dialog closed without a file
+    assert page.pages.currentIndex() == 2 and page.picker_note.isHidden()
+    exe = tmp_path / "Game Launcher.EXE"
+    exe.write_bytes(b"MZ")
+    browse(monkeypatch, page, exe)
+    assert page.pages.currentIndex() == 1
+    assert (page.name.text(), page.value.text(), page.editing.also) == ("Game Launcher.EXE", "game launcher.exe", [])
+    assert page.value_hint.text() == ("Matches a Windows program started with Wine. A game started from Steam, Lutris "
+                                      "or Heroic has another name: open it once and pick it from “Recently seen…”.")
+    engine.seen_session = {"game launcher.exe"}  # it ran, under plain Wine: the note has done its job
+    page._engine_changed()
+    assert page.value_hint.text() == SEEN.format(name="Game Launcher.EXE")
+
+
+def test_browsing_never_stores_a_guess_without_saying_so(app, monkeypatch, tmp_path):
+    page, engine = picker(monkeypatch)
+    browse(monkeypatch, page, program_file(tmp_path / "My-Tool"))  # a program no launcher starts
+    assert page.pages.currentIndex() == 1 and (page.value.text(), page.editing.also) == ("my-tool", [])
+    assert page.value_hint.text() == ("This is a guess from the file name. Open the program once and come back; if "
+                                      "it still isn't seen, pick it from “Recently seen…”.")
+    page._engine_changed()
+    assert page.value_hint.text().startswith("This is a guess")  # until it is seen
+    engine.context = window("my-tool")
+    page._engine_changed()
+    assert page.value_hint.text() == IN_FRONT.format(name="My-Tool")
+    engine.context = None
+    page.value.setText("my-tool2")  # typed over: no longer the guess
+    assert page.value_hint.text() == NOT_SEEN.format(name="my-tool2")
+
+
+def test_browsing_for_a_file_that_says_nothing_stores_nothing(app, monkeypatch, tmp_path):
+    page, engine = picker(monkeypatch)
+    browse(monkeypatch, page, program_file(tmp_path / "python3"))  # many programs run through it
+    assert page.pages.currentIndex() == 2 and not page.picker_note.isHidden()
+    assert page.picker_note.text() == ("Many programs run through python3, so it can't tell them apart. Open your "
+                                       "program once, then pick it from “Recently in front”.")
+    notes = tmp_path / "notes.txt"
+    notes.write_text("not a program")
+    browse(monkeypatch, page, notes)
+    assert page.picker_note.text() == CANT_TELL
+    browse(monkeypatch, page, tmp_path / "gone")
+    assert page.picker_note.text() == CANT_TELL
+    in_terminal = tmp_path / "top.desktop"
+    in_terminal.write_text("[Desktop Entry]\nType=Application\nName=Top\nExec=top\nTerminal=true\n")
+    browse(monkeypatch, page, in_terminal)  # its window is the terminal's
+    assert page.picker_note.text() == CANT_TELL
+    assert page.pages.currentIndex() == 2
+    assert (page.value.text(), page.editing.also, page.name.text()) == ("", [], "New rule")
+    page.back_btn.click()
+    page.choose_btn.click()
+    assert page.picker_note.isHidden()  # opened again: nothing left over
+    page._save()
+    engine.add.assert_not_called()
+
+
+def test_browsing_for_a_launcher_is_like_choosing_its_program(app, monkeypatch, tmp_path):
+    page, _ = picker(monkeypatch)
+    launcher = tmp_path / "My App.desktop"
+    launcher.write_text("[Desktop Entry]\nType=Application\nName=My App\nExec=/opt/my-app/bin/myapp %U\n"
+                        "StartupWMClass=MyApp\n")
+    browse(monkeypatch, page, launcher)
+    assert page.pages.currentIndex() == 1
+    assert (page.name.text(), page.value.text(), page.editing.also) == ("My App", "my app", ["myapp"])
+
+
+def test_browsing_for_a_file_in_a_steam_library_makes_a_game_rule(app, monkeypatch, tmp_path):
+    library = tmp_path / "SteamLibrary/steamapps"
+    game = program_file(library / "common/dota 2 beta/game/dota.sh")
+    (library / "appmanifest_570.acf").write_text(
+        '"AppState"\n{\n\t"appid"\t\t"570"\n\t"name"\t\t"Dota 2"\n\t"installdir"\t\t"dota 2 beta"\n}\n')
+    page, engine = picker(monkeypatch, [KATE])
+    browse(monkeypatch, page, game)
+    assert page.pages.currentIndex() == 1 and page.trigger.value() == "game" and page.game_box.currentData() == "570"
+    assert page.value_hint.text() == "Dota 2 is a Steam game. The rule now watches for the game."
+    page.game_box.setCurrentIndex(0)  # "Any game" picked instead: the usual line again
+    page.game_box.activated.emit(0)
+    assert page.value_hint.text().startswith("Steam and Proton games are found automatically")
+    page.game_box.setCurrentIndex(page.game_box.findData("570"))
+    page._save()
+    rule = engine.add.call_args.args[0]
+    assert (rule.name, rule.trigger, rule.value) == ("Dota 2", "game", "570")
+
+
+def test_a_file_several_programs_start_asks_which_one(app, monkeypatch, tmp_path):
+    office = program_file(tmp_path / "opt/office/program/soffice")
+    writer = apps.App("writer", "Writer", program="soffice", classes=("libreoffice-writer",), command=str(office))
+    calc = apps.App("calc", "Calc", program="soffice", classes=("libreoffice-calc",), command=str(office))
+    page, _ = picker(monkeypatch, [calc, KATE, writer])
+    browse(monkeypatch, page, office)
+    assert page.pages.currentIndex() == 2
+    assert page.picker_note.text() == "Several programs start this file. Pick the one you mean."
+    choose = page.candidates.itemAt(0).widget()
+    assert shown(choose) == ["Calc", "Writer"]
+    row(choose, "Writer").click()
+    assert page.pages.currentIndex() == 1
+    assert (page.name.text(), page.value.text(), page.editing.also) == ("Writer", "libreoffice-writer", [])
+    page.choose_btn.click()
+    assert page.candidates.count() == 0 and page.picker_note.isHidden()  # the question is gone with its answer
+
+
+def test_a_program_is_chosen_by_clicking_its_window(app, monkeypatch, nothing_real):
+    asked = nothing_real
+    page, _ = picker(monkeypatch)
+    assert asked == [] and not page.click_btn.isHidden()  # nothing is asked of KWin until the button is pressed
+    assert page.click_btn.text() == "Click a window…"
+    page.click_btn.click()
+    assert len(asked) == 1 and not page.click_btn.isEnabled()
+    assert page.picker_note.text() == "Click the program's window now. Esc cancels." and not page.picker_note.isHidden()
+    asked[0]({"resourceClass": "Discord", "desktopFile": "", "caption": "#general", "pid": 4242}, None)
+    assert page.pages.currentIndex() == 1  # KWin's name for the window, lower case: what a rule compares
+    assert (page.name.text(), page.value.text(), page.editing.also) == ("Discord", "discord", ["com.discordapp.discord"])
+    page.choose_btn.click()
+    assert page.click_btn.isEnabled() and page.picker_note.isHidden()
+    page.click_btn.click()
+    asked[1]({"resourceClass": "Some-Game.x86_64", "pid": 77}, None)  # a window no launcher knows
+    assert (page.name.text(), page.value.text(), page.editing.also) == ("some-game.x86_64", "some-game.x86_64", [])
+    page.choose_btn.click()
+    page.click_btn.click()
+    asked[2]({"resourceClass": "steam_app_570"}, None)  # a game's window, clicked: that window, as asked
+    assert (page.trigger.value(), page.name.text(), page.value.text(), page.editing.also) == (
+        "app", "Dota 2", "steam_app_570", [])
+
+
+def test_a_click_that_gives_no_program_stores_nothing(app, monkeypatch, nothing_real):
+    import os
+    asked = nothing_real
+    page, engine = picker(monkeypatch)
+
+    def click(info, error):
+        page.click_btn.click()
+        asked[-1](info, error)
+        assert page.click_btn.isEnabled() and page.pages.currentIndex() == 2
+        return page.picker_note.text() if not page.picker_note.isHidden() else None
+
+    own = "That was G502 Hub's own window. Press “Click a window…” again, then click the program's window."
+    nameless = "That window doesn't say which program it belongs to, so a rule can't look for it."
+    failed = "KDE didn't say which window was clicked. Try again, or pick the program from the list."
+    assert click(None, system.CANCELLED) is None  # Esc: as if nothing had been asked
+    assert click({"resourceClass": "g502-hub", "pid": 1}, None) == own
+    assert click({"resourceClass": "python3", "pid": os.getpid()}, None) == own  # whatever it calls itself
+    assert click({"resourceClass": "", "caption": "glxgears"}, None) == nameless
+    assert click({"caption": "glxgears"}, None) == nameless
+    assert click({"resourceClass": 7}, None) == nameless
+    assert click(None, "org.freedesktop.DBus.Error.NoReply: Did not receive a reply.") == failed
+    assert click(None, "org.freedesktop.DBus.Error.ServiceUnknown: no org.kde.KWin") == failed
+    assert click("not a window", None) == failed
+    assert click(None, None) == failed
+    monkeypatch.setattr(system, "pick_window", lambda done, **kw: done(None, "no session bus"))  # answered at once
+    page.click_btn.click()
+    assert page.picker_note.text() == failed and page.click_btn.isEnabled()
+    assert (page.name.text(), page.value.text(), page.editing.also) == ("New rule", "", [])
+    monkeypatch.setattr(system, "pick_window", lambda done, **kw: asked.append(done))
+    page.click_btn.click()
+    page.back_btn.click()  # an answer that comes after the picker was left is for nobody
+    asked[-1]({"resourceClass": "kate"}, None)
+    assert page.pages.currentIndex() == 1 and page.value.text() == ""
+    page.choose_btn.click()
+    page.click_btn.click()
+    first = asked[-1]
+    page.back_btn.click()
+    page.choose_btn.click()  # nor one that was asked for the last time the picker was open
+    first({"resourceClass": "kate"}, None)
+    assert page.pages.currentIndex() == 2 and page.value.text() == "" and page.click_btn.isEnabled()
+    page._close_editor()
+    first({"resourceClass": "kate"}, None)  # nor with no rule being edited
+    assert page.pages.currentIndex() == 0
+    engine.add.assert_not_called()
+
+
+def test_clicking_a_window_is_offered_only_where_kwin_is(app, monkeypatch, nothing_real):
+    page, engine = picker(monkeypatch)
+    assert not page.click_btn.isHidden()
+    engine.watcher.only_on_plasma = True  # another desktop: there is no KWin to ask
+    page._engine_changed()
+    assert page.click_btn.isHidden() and not page.browse_btn.isHidden()
+    engine.watcher.only_on_plasma, engine.watcher.no_dbus_fast = False, True  # no rule for an app works either
+    page._engine_changed()
+    assert page.click_btn.isHidden()
+    engine.watcher.no_dbus_fast, engine.watcher.errors = False, {"dbus": "ConnectionRefusedError: no bus"}
+    page._engine_changed()
+    assert page.click_btn.isHidden()
+    engine.watcher.errors = {"kwin": "RuntimeError: KWin refused to load the active-window script"}
+    page._engine_changed()
+    assert not page.click_btn.isHidden()  # KWin is there, whatever else went wrong
+    engine.watcher = None  # not watching at all
+    page.back_btn.click()
+    page.choose_btn.click()
+    assert page.click_btn.isHidden()
+    assert nothing_real == []  # and none of this asked KWin anything
+
+
+def test_long_program_names_dont_widen_the_panel(app, monkeypatch):
+    from g502hub.gui import theme
+    from g502hub.gui.app import PANEL_WIDTH
+    name, window_class = "Entwicklungsumgebung" * 4, "com.example.a-long-id." * 2 + "x" * 16
+    assert (len(name), len(window_class)) == (80, 60)
+    long = apps.App("long", name, "IDE", "", "", (window_class,))
+    game = apps.App("game", name.upper(), classes=("steam_app_1",), steam_appid="1")
+    page, engine = picker(monkeypatch, [game, long, KATE], seen=[window_class, "W" * 60])
+    page.panel.setStyleSheet(theme.STYLESHEET)  # the fonts the window has
+    room = PANEL_WIDTH - 64  # the panel less its margins
+    picker_page, editor = page.pages.pages[2], page.pages.pages[1]
+    assert picker_page.minimumSizeHint().width() <= room
+    page._take(apps.Found(apps.NONE, name="x" * 90, reason=apps.RUNTIME))  # a long file name in the note
+    assert "x" * 39 + "…" in page.picker_note.text() and "x" * 40 not in page.picker_note.text()
+    assert picker_page.minimumSizeHint().width() <= room
+    page._take(apps.Found(apps.CHOOSE, name="x", candidates=(long, game)))
+    assert picker_page.minimumSizeHint().width() <= room
+    row(page.installed_list, name).click()
+    assert page.name.text() == name[:39] + "…" and page.value.text() == window_class
+    assert page.value_hint.text() == SEEN.format(name=name[:39] + "…")
+    assert editor.minimumSizeHint().width() <= room  # with a long name in "Recently seen…" too
+    page.value.setText("y" * 70)  # a long name without a program: cut short in the sentence
+    assert page.value_hint.text() == NOT_SEEN.format(name="y" * 39 + "…")
+    assert editor.minimumSizeHint().width() <= room
+    page.choose_btn.click()
+    page._take(apps.pick(game))  # a game with a long name in the list of games
+    assert page.game_box.currentText() == name.upper() and editor.minimumSizeHint().width() <= room
+    assert page.panel.widget().minimumSizeHint().width() <= PANEL_WIDTH
+
+
+def test_the_picker_is_laid_out_right_to_left_for_arabic(app, monkeypatch, tmp_path):
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QColor, QImage
+    picture = QImage(48, 48, QImage.Format.Format_RGB32)
+    picture.fill(QColor("#ff0000"))
+    picture.save(str(tmp_path / "kate.png"))
+    kate = apps.App("org.kde.kate", "Kate", "", str(tmp_path / "kate.png"), "kate", ("org.kde.kate", "kate"))
+
+    def red(image, x, y):
+        color = image.pixelColor(x, y)
+        return color.red() > 200 and color.green() < 60 and color.blue() < 60
+
+    for direction in (Qt.LayoutDirection.RightToLeft, Qt.LayoutDirection.LeftToRight):
+        app.setLayoutDirection(direction)
+        try:
+            page, _ = picker(monkeypatch, [kate], seen=["org.kde.kate"])
+            page.panel.resize(440, 600)
+            assert not page.panel.grab().isNull()  # the whole page paints
+            kate_row = row(page.installed_list, "Kate")
+            assert kate_row.layoutDirection() == direction and not kate_row.icon().isNull()
+            kate_row.resize(376, 38)
+            image = kate_row.grab().toImage()
+        finally:
+            app.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
+        near, far = (376 - 22, 22) if direction == Qt.LayoutDirection.RightToLeft else (22, 376 - 22)
+        assert red(image, near, 19) and not red(image, far, 19)  # the icon before the name, on the side text starts at
+
+
+def test_a_programs_icon_is_found_without_the_icon_theme(app, monkeypatch, tmp_path):
+    from PySide6.QtGui import QColor, QImage
+    from g502hub.gui.pages.games import icon_for
+    picture = QImage(48, 48, QImage.Format.Format_RGB32)
+    picture.fill(QColor("#22aa66"))
+    picture.save(str(tmp_path / "kate.png"))
+    (tmp_path / "text.png").write_text("not a picture")
+
+    def icon(named):  # of a program whose name and window class no icon theme has
+        return icon_for(apps.App("x-no-such-program-1234", "X", icon=named, classes=("x-no-such-class-1234",)))
+
+    assert not icon(str(tmp_path / "kate.png")).isNull()  # the picture the launcher names by its path
+    assert icon("x-no-such-icon-1234") is None and icon("") is None
+    assert icon(str(tmp_path / "gone.png")) is None and icon(str(tmp_path / "text.png")) is None
+    assert icon(str(tmp_path)) is None
+    monkeypatch.setattr(games, "PIXMAPS", str(tmp_path))  # in /usr/share/pixmaps, by name
+    assert not icon("kate").isNull() and not icon("kate.png").isNull() and icon("text") is None
+    (tmp_path / "sub").mkdir()
+    monkeypatch.setattr(games, "PIXMAPS", str(tmp_path / "sub"))
+    assert icon("../kate") is None  # a name, not a way to another folder
+    monkeypatch.setattr(games, "ICON_MAX_BYTES", 10)  # a launcher can name any file: not a huge one
+    assert icon(str(tmp_path / "kate.png")) is None
+
+
+def test_a_programs_big_picture_is_kept_small(app, tmp_path):
+    """A launcher's own picture is often 1024 px a side: kept whole it's 4 MB for an icon 24 px wide."""
+    from PySide6.QtGui import QColor, QImage, QImageReader
+    from g502hub.gui.pages.games import ICON_KEPT, icon_for
+    picture = QImage(1024, 512, QImage.Format.Format_RGB32)
+    picture.fill(QColor("#22aa66"))
+    picture.save(str(tmp_path / "big.png"))
+    picture.scaled(48, 32).save(str(tmp_path / "small.png"))
+    (tmp_path / "drawn.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg" width="2000" height="2000">'
+                                        '<rect width="2000" height="2000" fill="#22aa66"/></svg>')
+
+    def kept(file):
+        icon = icon_for(apps.App("x-no-such-program-1234", "X", icon=str(tmp_path / file)))
+        (size,) = icon.availableSizes()
+        shown = icon.pixmap(24, 24).toImage()
+        assert shown.pixelColor(shown.width() // 2, shown.height() // 2) == QColor("#22aa66"), file
+        return size.width(), size.height()
+
+    assert kept("big.png") == (ICON_KEPT, ICON_KEPT // 2)  # its shape stays
+    assert kept("small.png") == (48, 32)  # a small one is kept as it is
+    if b"svg" in QImageReader.supportedImageFormats():  # Qt's SVG reader is its own package on some systems
+        assert kept("drawn.svg") == (ICON_KEPT, ICON_KEPT)
+
+
+def test_long_names_in_the_editors_lists_dont_widen_the_panel(app, monkeypatch):
+    from g502hub.gui import theme
+    from g502hub.gui.app import PANEL_WIDTH
+    monkeypatch.setattr(context, "installed_games", lambda: [(1, "W" * 70)])
+    page, _ = page_with([], seen=["W" * 60])  # a window class as long as they get, in "Recently seen…"
+    page.panel.setStyleSheet(theme.STYLESHEET)
+    for trigger, value in (("app", "kate"), ("game", "1")):
+        page.edit(Rule("Edit", trigger, value), new=True)
+        assert page.pages.pages[1].minimumSizeHint().width() <= PANEL_WIDTH - 64, trigger

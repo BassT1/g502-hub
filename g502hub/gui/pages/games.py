@@ -1,20 +1,28 @@
 """GAMES & APPS page: rules that change lighting or profile for a game, app, window or video."""
 
 import copy
+import os
 from dataclasses import replace
+from pathlib import Path
 
 from PySide6.QtCore import QPoint, QRectF, Qt, QUrl
-from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import (QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu,
+from PySide6.QtGui import (QColor, QGuiApplication, QIcon, QImage, QImageReader, QPainter, QPainterPath, QPen,
+                           QPixmap)
+from PySide6.QtWidgets import (QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu,
                                QPushButton, QToolButton, QVBoxLayout, QWidget)
 
-from ... import context, rules
+from ... import apps, context, rules
 from ...rules import LIGHTING, TRIGGERS, Rule
-from .. import labels, theme
+from .. import i18n, labels, system, theme
 from ..chrome import Menu
 from ..rules_engine import GRACE_MAX_S
-from ..widgets import ColorPicker, Dropdown, SliderRow, Switch, Switcher, heading, muted
+from ..widgets import (ActionList, ColorPicker, Dropdown, ElideButton, SliderRow, Switch, Switcher, heading,
+                       muted)
 from . import Page
+
+PIXMAPS = "/usr/share/pixmaps"  # where a program without an icon in the theme puts its picture
+ICON_MAX_BYTES = 8 << 20  # a launcher can name any file as its icon: not a huge one
+ICON_KEPT = 64  # px a side of a program's own picture that's kept: a row shows it at 24
 
 
 class Cover(QWidget):
@@ -118,6 +126,55 @@ def app_icon(name):
     return None
 
 
+def _picture(path):
+    """A picture file as an icon, kept small; None for one that's missing, huge or not a picture."""
+    try:
+        if not os.path.isfile(path) or os.path.getsize(path) > ICON_MAX_BYTES:
+            return None
+    except (OSError, ValueError):  # gone meanwhile, or a name no file can have
+        return None
+    reader = QImageReader(path)
+    size = reader.size()
+    if size.isValid() and max(size.width(), size.height()) > ICON_KEPT:
+        # a program's picture is often 1024 px a side: QIcon(path) would keep those 4 MB for a small icon
+        reader.setScaledSize(size.scaled(ICON_KEPT, ICON_KEPT, Qt.AspectRatioMode.KeepAspectRatio))
+    image = reader.read()
+    return None if image.isNull() else QIcon(QPixmap.fromImage(image))
+
+
+def icon_for(app):
+    """A program's icon (an apps.App): the picture its launcher names, else the icon theme's by that
+    name, else one in /usr/share/pixmaps, else the theme's for one of its window classes; or None."""
+    name = app.icon
+    if os.path.isabs(name):
+        icon = _picture(name)
+        if icon is not None:
+            return icon
+    elif name and QIcon.hasThemeIcon(name):
+        return QIcon.fromTheme(name)
+    elif name and "/" not in name:
+        for file in (name, f"{name}.png", f"{name}.svg", f"{name}.xpm"):
+            icon = _picture(os.path.join(PIXMAPS, file))
+            if icon is not None:
+                return icon
+    for window_class in app.classes:
+        icon = app_icon(window_class)
+        if icon is not None:
+            return icon
+    return None
+
+
+def own_classes():
+    """What G502 Hub's own windows are called: the name of its launcher, which main() gives them."""
+    return {name for name in (QGuiApplication.desktopFileName().lower(), "g502-hub") if name}
+
+
+def short(name, most=40):
+    """A name for a sentence or the rule's name: a long one (a window class has no spaces to wrap
+    at) ends in "…" rather than widen the panel."""
+    return name if len(name) <= most else name[:most - 1] + "…"
+
+
 class RuleCard(QFrame):
     """A rule: its name, what it watches for, what it does, a switch; ⋯ for the rest.
     Clicking it opens it in the editor; the one in effect is tinted with its color."""
@@ -202,9 +259,20 @@ class GamesPage(Page):
         self.engine = engine
         self.toast = None  # set by the window: a note with Undo
         self.editing = None
+        self.editing_new = False
+        self._also_for = None  # the value the rule's other names (Rule.also) belong to, lower case
+        self._origin = (None, None, None)  # what the picker put in the rule: (apps kind, value, name)
+        self._default_names = set()  # names the rule has that the user didn't choose
+        self._problem = False  # the line under the value says why the rule can't be saved yet
+        self._apps = None  # every installed program (apps.scan), read when the picker opens
+        self._listed = []  # those the picker lists
+        self._recent = None  # the window classes "Recently in front" shows
+        self._asking = 0  # counts the questions "Click a window…" asked: only the last one's answer counts
+        self._browse_dir = str(Path.home())
         self.pages = Switcher()
         self.pages.addWidget(self._list_page())
         self.pages.addWidget(self._editor_page())
+        self.pages.addWidget(self._picker_page())
         self.layout.addWidget(self.pages)
         self.layout.addStretch()
         self._show_intro()
@@ -306,6 +374,7 @@ class GamesPage(Page):
     def _fill_add_menu(self):
         m = self.add_menu
         m.clear()
+        m.addAction(self.tr("For a program…"), self._new_for_program)
         ctx = self.engine.context
         now = []
         if ctx and ctx.game:
@@ -403,8 +472,14 @@ class GamesPage(Page):
 
     def _engine_changed(self):
         self._show_now()
-        if self.pages.currentIndex() == 0:
+        shown = self.pages.currentIndex()
+        if shown == 0:
             self._show_rules()
+        elif shown == 1:
+            self._show_check()
+        else:  # a program opened meanwhile is among the recent ones now
+            self._show_recent()
+            self.click_btn.setVisible(self._can_click())
 
     # ------------------------------------------------------------ editor
 
@@ -428,10 +503,21 @@ class GamesPage(Page):
         self.trigger.changed.connect(lambda _: self._show_value_inputs())
         col.addWidget(self.trigger)
         self.game_box = QComboBox()
+        self.game_box.activated.connect(lambda _: self._show_value_inputs())  # its line is about the game chosen
         col.addWidget(self.game_box)
-        self.value = QLineEdit()
-        col.addWidget(self.value)
         self.recent = QComboBox()
+        for box in (self.game_box, self.recent):  # a long game or window name mustn't widen the panel
+            box.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            box.setMinimumContentsLength(10)
+        value_row = QHBoxLayout()
+        value_row.setSpacing(8)
+        self.value = QLineEdit()
+        self.value.textChanged.connect(self._value_changed)
+        value_row.addWidget(self.value, 1)
+        self.choose_btn = ElideButton(self.tr("Choose…"))  # for an app: from the installed programs
+        self.choose_btn.clicked.connect(self._open_picker)
+        value_row.addWidget(self.choose_btn)
+        col.addLayout(value_row)
         self.recent.activated.connect(lambda i: self.value.setText(self.recent.itemData(i) or self.value.text()))
         col.addWidget(self.recent)
         self.value_hint = muted("", "Faint")
@@ -486,6 +572,13 @@ class GamesPage(Page):
     def edit(self, rule, new=False):
         self.editing, self.editing_new = copy.deepcopy(rule), new
         r = self.editing
+        self._asking += 1  # a window clicked for the rule that was open before isn't for this one
+        self._also_for = r.value.strip().lower() if r.trigger == "app" else None
+        self._origin, self._problem = (None, None, None), False
+        # A name that is only the app's window class, or "New rule", gives way to a chosen program's
+        self._default_names = {"", self.tr("New rule"), self.tr("Rule")}
+        if r.trigger == "app":
+            self._default_names.add(r.value)
         self.editor_title.setText(self.tr("New rule") if new else self.tr("Edit rule"))
         self.name.setText(r.name)
         self.trigger.set_value(r.trigger)
@@ -511,13 +604,15 @@ class GamesPage(Page):
 
     def _show_value_inputs(self):
         trigger = self.trigger.value()
+        self._problem = False
         self.game_box.setVisible(trigger == "game")
         self.value.setVisible(trigger != "game")
+        self.choose_btn.setVisible(trigger == "app")
         self.recent.clear()
         if trigger == "app":
             self.value.setPlaceholderText(self.tr("Window class, e.g. firefox, mpv, org.kde.dolphin"))
             seen = self.engine.seen_apps
-            self.value_hint.setText(self.tr("Matches the app exactly."))
+            self.value_hint.setText(self._check_text())
         elif trigger == "title":
             self.value.setPlaceholderText(self.tr("Text in the window title, e.g. YouTube"))
             seen = []
@@ -529,8 +624,13 @@ class GamesPage(Page):
                                             "anime apps…) and its title, artist or web address contains this text."))
         else:
             seen = []
-            self.value_hint.setText(self.tr("Steam and Proton games are found automatically, "
-                                            "including non-Steam games added to Steam."))
+            kind, appid, name = self._origin
+            if kind == apps.GAME and self.game_box.currentData() == appid:  # chosen as a program just now
+                self.value_hint.setText(self.tr("{name} is a Steam game. The rule now watches for the "
+                                                "game.").format(name=short(name)))
+            else:
+                self.value_hint.setText(self.tr("Steam and Proton games are found automatically, "
+                                                "including non-Steam games added to Steam."))
         why = self._why_not(trigger)
         if why:
             self.value_hint.setText(why)
@@ -539,6 +639,48 @@ class GamesPage(Page):
             for v in seen:
                 self.recent.addItem(v if len(v) <= 50 else v[:49] + "…", v)
         self.recent.setVisible(bool(seen))
+
+    def _value_changed(self, _text=""):
+        self._problem = False
+        self._show_check()
+
+    def _names(self):
+        """The window classes the rule in the editor would match, lower case: what the field holds,
+        and the program's other names while the field still holds what they came with."""
+        value = self.value.text().strip().lower()
+        if not value:
+            return []
+        return [value] + ([n.lower() for n in self.editing.also] if value == self._also_for else [])
+
+    def _check_text(self):
+        """For an app: is a window by the rule's names in front, or was one since the app started?"""
+        names = self._names()
+        if not names:
+            return self.tr("Choose a program, or type its window class.")
+        kind, picked, name = self._origin
+        if picked != names[0] or kind == apps.GAME:  # typed, or changed since: its program's name, if known
+            known = apps.for_class(self._listed, names[0])
+            kind, name = None, known.name if known else self.value.text().strip()
+        name = short(name)
+        e = self.engine
+        if e.context is not None and e.context.app.lower() in names:
+            return self.tr("{name} is in front right now. The rule matches.").format(name=name)
+        if any(n in e.seen_session for n in names) or any(app.lower() in names for app in e.seen_apps):
+            return self.tr("{name} has been in front since G502 Hub started. The rule matches.").format(name=name)
+        if kind == apps.GUESS:
+            return self.tr("This is a guess from the file name. Open the program once and come back; if it "
+                           "still isn't seen, pick it from “Recently seen…”.")
+        if kind == apps.WINDOWS or names[0].endswith(".exe"):
+            return self.tr("Matches a Windows program started with Wine. A game started from Steam, Lutris "
+                           "or Heroic has another name: open it once and pick it from “Recently seen…”.")
+        return self.tr("Not seen yet. Open {name} once and come back: this line then tells you whether the "
+                       "rule matches.").format(name=name)
+
+    def _show_check(self):
+        """The line under an app's name, again: another window is in front, or the name changed."""
+        if self.editing is None or self._problem or self.trigger.value() != "app":
+            return
+        self.value_hint.setText(self._why_not("app") or self._check_text())
 
     def _show_lighting_inputs(self):
         kind = self.lighting.value()
@@ -570,11 +712,15 @@ class GamesPage(Page):
         target = self.slot.value()
         r.slot, r.profile = (None, target) if isinstance(target, str) else (target, None)
         if not r.value:
+            self._problem = True
             self.value_hint.setText(self.tr("Type what to look for first."))
             return
         if not r.lighting and not target and not self._has_lights():
+            self._problem = True
             self.value_hint.setText(self.tr("Pick a profile for this rule to switch to."))
             return
+        if r.trigger != "app" or r.value.lower() != self._also_for:
+            r.also = []  # they were another name's: the one a program was chosen by, typed over since
         if self.editing_new:
             self.engine.add(r)
         else:
@@ -598,6 +744,265 @@ class GamesPage(Page):
         self.editing = None
         self.pages.setCurrentIndex(0)
         self._show_rules()
+
+    # ------------------------------------------------------------ choosing a program
+
+    def _picker_page(self):
+        """The frame only: the programs are read, and their rows made, when it first opens."""
+        w = QWidget()
+        col = QVBoxLayout(w)
+        col.setContentsMargins(0, 0, 0, 0)
+        col.setSpacing(14)
+        head = QHBoxLayout()
+        rtl = w.layoutDirection() == Qt.LayoutDirection.RightToLeft
+        self.back_btn = QPushButton(self.tr("Back"))
+        self.back_btn.setObjectName("Quiet")
+        self.back_btn.setIcon(theme.icon("chevron-right" if rtl else "chevron-left"))
+        self.back_btn.clicked.connect(self._close_picker)
+        head.addWidget(self.back_btn)
+        head.addStretch()
+        col.addLayout(head)
+        title = QLabel(self.tr("Choose a program"))
+        title.setObjectName("Title")
+        title.setWordWrap(True)
+        col.addWidget(title)
+        self.search = QLineEdit()
+        self.search.setObjectName("Search")
+        self.search.setPlaceholderText(self.tr("Search your programs"))
+        self.search.setClearButtonEnabled(True)
+        self.search.addAction(theme.icon("search", color=theme.FAINT), QLineEdit.ActionPosition.LeadingPosition)
+        self.search.textChanged.connect(self._filter)
+        col.addWidget(self.search)
+        ways = QHBoxLayout()  # the two other ways, above the list: it is as long as the programs are many
+        ways.setSpacing(8)
+        self.browse_btn = ElideButton(self.tr("Browse for a file…"))
+        self.browse_btn.setIcon(theme.icon("folder"))
+        self.browse_btn.clicked.connect(self._browse)
+        ways.addWidget(self.browse_btn, 1)
+        self.click_btn = ElideButton(self.tr("Click a window…"))
+        self.click_btn.setIcon(theme.icon("crosshair"))
+        self.click_btn.clicked.connect(self._click_window)
+        ways.addWidget(self.click_btn, 1)
+        col.addLayout(ways)
+        self.picker_note = muted("")  # what Browse or a click came to, when it's nothing to put in the rule
+        self.picker_note.setTextFormat(Qt.TextFormat.PlainText)
+        self.picker_note.hide()
+        col.addWidget(self.picker_note)
+        self.candidates = QVBoxLayout()  # the programs to choose from when several start one file
+        col.addLayout(self.candidates)
+        self.recent_heading = heading(self.tr("Recently in front"))
+        col.addWidget(self.recent_heading)
+        self.recent_box = QVBoxLayout()
+        col.addLayout(self.recent_box)
+        self.recent_list = None
+        self.installed_heading = heading(self.tr("Installed programs"))
+        col.addWidget(self.installed_heading)
+        self.installed_box = QVBoxLayout()
+        col.addLayout(self.installed_box)
+        self.installed_list = None
+        self.no_program = muted(self.tr("No program matches. Open it once, then look under “Recently in "
+                                        "front”."), "Faint")
+        self.no_program.hide()
+        col.addWidget(self.no_program)
+        return w
+
+    def _new_for_program(self):
+        self.edit(Rule(self.tr("New rule"), "app", ""), new=True)
+        self._open_picker()
+
+    def _open_picker(self):
+        self._asking += 1  # an answer still on its way was for the last time it was open
+        self.click_btn.setEnabled(True)
+        self.click_btn.setVisible(self._can_click())
+        self._say("")
+        self._show_programs()
+        self._show_recent()
+        now = self.value.text().strip().lower() if self.trigger.value() == "app" else ""
+        self.installed_list.set_value(apps.for_class(self._listed, now))  # a check at what the rule has now
+        self.recent_list.set_value(now)
+        self.search.clear()
+        self._filter("")
+        self.pages.setCurrentIndex(2)
+        self.panel.verticalScrollBar().setValue(0)
+        self.search.setFocus()
+
+    def _close_picker(self):
+        self._asking += 1
+        self.pages.setCurrentIndex(1)
+        self.panel.verticalScrollBar().setValue(0)
+        self._show_check()
+
+    def _can_click(self):
+        """Is KWin there to ask which window gets clicked? Where it isn't, no rule for an app works either."""
+        watcher = self.engine.watcher
+        return watcher is not None and self._why_not("app") is None and "dbus" not in watcher.errors
+
+    def _rows(self, programs):
+        """Rows for programs: icon, name, and the window class in faint text."""
+        blank = theme.icon("monitor", color=theme.FAINT, active=theme.FAINT)
+        return ActionList([(app, app.name) for app in programs],
+                          hints={i: app.classes[0] if app.classes else "" for i, app in enumerate(programs)},
+                          icons={i: icon_for(app) or blank for i, app in enumerate(programs)},
+                          words={i: " ".join((app.generic, app.id, *app.classes)) for i, app in enumerate(programs)})
+
+    @staticmethod
+    def _put(box, widget):
+        """A list in its place in the page, instead of the one that was there."""
+        while box.count():
+            old = box.takeAt(0).widget()
+            if old is not None:
+                old.hide()
+                old.deleteLater()
+        if widget is not None:
+            box.addWidget(widget)
+
+    def _show_programs(self):
+        """The installed programs, in the app's language. Read each time the picker opens (a few
+        milliseconds), so one installed meanwhile is there; the rows and their icons, which take
+        longer, are made again only when something changed."""
+        found = apps.scan(language=i18n.effective_language(i18n.get_current_language()))
+        if found == self._apps and self.installed_list is not None:
+            return
+        self._apps = found
+        # Not the ones that run in a terminal: their window is the terminal's, so no rule could tell
+        self._listed = [app for app in found if not app.terminal]
+        self._recent = None  # their names come from these programs: shown again
+        self.installed_list = self._rows(self._listed)
+        self.installed_list.changed.connect(lambda app: self._take(apps.pick(app, self._seen())))
+        self._put(self.installed_box, self.installed_list)
+
+    def _seen(self):
+        """Every window class that was in front since the app started: those are proven."""
+        return [*self.engine.seen_apps, *self.engine.seen_session]
+
+    def _show_recent(self):
+        """The windows that were in front lately, by their program's name where a launcher has one."""
+        own = own_classes()
+        seen = [c for c in self.engine.seen_apps if c.lower() not in own]
+        if seen == self._recent and self.recent_list is not None:
+            return
+        self._recent = seen
+        known = [apps.for_class(self._listed, c) for c in seen]
+        blank = theme.icon("monitor", color=theme.FAINT, active=theme.FAINT)
+        self.recent_list = ActionList(
+            [(c, app.name if app else c) for c, app in zip(seen, known)],
+            hints={i: c for i, (c, app) in enumerate(zip(seen, known)) if app},
+            icons={i: (icon_for(app) if app else app_icon(c)) or blank for i, (c, app) in enumerate(zip(seen, known))},
+            words={i: " ".join((c, app.generic if app else "")) for i, (c, app) in enumerate(zip(seen, known))})
+        self.recent_list.changed.connect(lambda window_class: self._take(self._found_by_class(window_class)))
+        self._put(self.recent_box, self.recent_list)
+        self._filter(self.search.text())
+
+    def _filter(self, text):
+        """Only the rows that have the searched text in their name, their window class or their kind."""
+        left = 0
+        for caption, rows in ((self.recent_heading, self.recent_list), (self.installed_heading, self.installed_list)):
+            shown = rows.filter(text) if rows is not None else 0
+            caption.setVisible(shown > 0)
+            if rows is not None:
+                rows.setVisible(shown > 0)  # an empty list would still keep its gap
+            left += shown
+        self.no_program.setVisible(left == 0)
+
+    def _found_by_class(self, window_class):
+        """What a window that was really seen gives a rule: its own class first (it is proven), then
+        the other names its program's windows can have."""
+        window_class = window_class.strip().lower()
+        app = apps.for_class(self._listed, window_class)
+        also = tuple(c for c in app.classes if c != window_class) if app and not app.steam_appid else ()
+        return apps.Found(apps.APP, window_class, also, app.name if app else window_class, app)
+
+    def _say(self, text, candidates=()):
+        """A line above the lists, and under it the programs to choose from, if it comes to that."""
+        self.picker_note.setText(text)
+        self.picker_note.setVisible(bool(text))
+        choose = None
+        if candidates:
+            choose = self._rows(list(candidates))
+            choose.changed.connect(lambda app: self._take(apps.pick(app, self._seen())))
+        self._put(self.candidates, choose)
+
+    def _take(self, found):
+        """Put what was chosen (an apps.Found) in the rule and go back to it; or, when there is
+        nothing to put, say why and stay."""
+        if self.editing is None:
+            return
+        kind = found.kind
+        if kind == apps.CHOOSE:
+            self._say(self.tr("Several programs start this file. Pick the one you mean."), found.candidates)
+            return
+        if kind == apps.NONE and found.reason == apps.RUNTIME:
+            self._say(self.tr("Many programs run through {file}, so it can't tell them apart. Open your program "
+                              "once, then pick it from “Recently in front”.").format(file=short(found.name)))
+            return
+        in_terminal = kind == apps.APP and found.app is not None and found.app.terminal
+        if kind not in (apps.APP, apps.GAME, apps.WINDOWS, apps.GUESS) or not found.value or in_terminal:
+            self._say(self.tr("G502 Hub can't tell from this file what its window is called. Open the program "
+                              "once, then pick it from “Recently in front”."))
+            return
+        self._asking += 1
+        value = found.value.strip()
+        if kind == apps.GAME:  # a game from Steam: "A game is running" finds it, whatever its window says
+            self.trigger.set_value("game")
+            if self.game_box.findData(value) < 0:
+                self.game_box.addItem(found.name or value, value)
+            self.game_box.setCurrentIndex(self.game_box.findData(value))
+            self.editing.also, self._also_for = [], None
+        else:
+            self.trigger.set_value("app")
+            self.editing.also, self._also_for = list(found.also), value.lower()
+        self._origin = (kind, value if kind == apps.GAME else value.lower(), found.name or value)
+        if kind != apps.GAME:
+            self.value.setText(value)
+            self.value.setCursorPosition(0)  # a long name shows from its start
+        name = self.name.text().strip()
+        if found.name and name in self._default_names:
+            name = short(found.name)
+            self.name.setText(name)
+            self._default_names.add(name)
+        self._show_value_inputs()
+        self.pages.setCurrentIndex(1)
+        self.panel.verticalScrollBar().setValue(0)
+
+    def _browse(self):
+        """A program picked as a file: a launcher, the file a launcher starts, an .exe…"""
+        path, _ = QFileDialog.getOpenFileName(self.panel, self.tr("Choose a program or its launcher"),
+                                              self._browse_dir)
+        if not path:
+            return
+        self._browse_dir = os.path.dirname(path)
+        self._take(apps.from_file(self._apps or [], path, seen=self._seen(),
+                                  language=i18n.effective_language(i18n.get_current_language())))
+
+    def _click_window(self):
+        """Ask KWin which window gets clicked next. The answer comes later; the page stays usable."""
+        self._asking += 1
+        asked = self._asking
+        self.click_btn.setEnabled(False)
+        self._say(self.tr("Click the program's window now. Esc cancels."))
+        system.pick_window(lambda info, error: self._window_clicked(asked, info, error))
+
+    def _window_clicked(self, asked, info, error):
+        if asked != self._asking or self.editing is None or self.pages.currentIndex() != 2:
+            return  # the picker was left meanwhile, or asked again
+        self.click_btn.setEnabled(True)
+        if error == system.CANCELLED:
+            self._say("")
+            return
+        if error or not isinstance(info, dict):
+            self._say(self.tr("KDE didn't say which window was clicked. Try again, or pick the program from "
+                              "the list."))
+            return
+        window_class = info.get("resourceClass")
+        window_class = window_class.strip().lower() if isinstance(window_class, str) else ""
+        if info.get("pid") == os.getpid() or window_class in own_classes():
+            self._say(self.tr("That was G502 Hub's own window. Press “Click a window…” again, then click "
+                              "the program's window."))
+        elif not window_class:
+            self._say(self.tr("That window doesn't say which program it belongs to, so a rule can't look "
+                              "for it."))
+        else:
+            self._take(self._found_by_class(window_class))
 
     # ------------------------------------------------------------ page
 

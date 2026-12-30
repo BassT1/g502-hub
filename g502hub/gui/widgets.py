@@ -819,12 +819,20 @@ class Switch(QAbstractButton):
 
 
 class ActionRow(QAbstractButton):
-    """One thing a button can do: its name, maybe its keys at the right, a check when chosen."""
+    """One thing to choose: its name, maybe a short text at the far side (a button's keys, a
+    program's window class), maybe an icon before the name, a check when chosen. `words` are more
+    words a search finds it by. A name or a far text too long for the row ends in "…", with the
+    whole of it in the tooltip."""
 
-    def __init__(self, text, hint="", parent=None):
+    ICON = 24
+
+    def __init__(self, text, hint="", parent=None, icon=None, words=""):
         super().__init__(parent)
         self.setText(text)
         self.hint = hint
+        self.words = words
+        if icon is not None:
+            self.setIcon(icon)
         self.setCheckable(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFixedHeight(38)
@@ -840,6 +848,30 @@ class ActionRow(QAbstractButton):
     def leaveEvent(self, e):
         self._hover = False
         self.update()
+
+    def _fonts(self):
+        return (theme.font(14, QFont.Weight.DemiBold if self.isChecked() else QFont.Weight.Normal),
+                theme.font(12, QFont.Weight.Medium))
+
+    def _room(self):
+        """(near, far, room): where the name starts, from the side text starts at; what the check
+        takes at the other side; and the width that leaves for the two texts."""
+        near = 12 if self.icon().isNull() else 10 + self.ICON + 10
+        far = 40 if self.isChecked() else 12
+        return near, far, max(self.width() - near - far, 0)
+
+    def shown(self):
+        """(name, far text) as the row draws them at its width: whole, or cut with "…". The far text
+        takes what the name leaves, and the name keeps close to half the row; a far text with hardly
+        any room is left out."""
+        room = self._room()[2]
+        f, hf = (QFontMetrics(font) for font in self._fonts())
+        hint = self.hint
+        if hint:
+            most = max(room - min(f.horizontalAdvance(self.text()), round(room * 0.45)) - 12, 0)
+            hint = hf.elidedText(hint, Qt.TextElideMode.ElideMiddle, int(most)) if most >= 40 else ""
+        hint_w = hf.horizontalAdvance(hint) + 12 if hint else 0
+        return f.elidedText(self.text(), Qt.TextElideMode.ElideRight, int(max(room - hint_w, 0))), hint
 
     def paintEvent(self, _):
         p = QPainter(self)
@@ -858,38 +890,42 @@ class ActionRow(QAbstractButton):
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(QColor(theme.SURFACE))
             p.drawRoundedRect(r, 10, 10)
-        f = theme.font(14, QFont.Weight.DemiBold if on else QFont.Weight.Normal)
+        if not self.icon().isNull():
+            y = (self.height() - self.ICON) // 2
+            p.drawPixmap(self.width() - 10 - self.ICON if rtl else 10, y, self.icon().pixmap(self.ICON, self.ICON))
+        near, far, room = self._room()
+        text, hint = self.shown()
+        f, hf = self._fonts()
+        side = Qt.AlignmentFlag.AlignRight if rtl else Qt.AlignmentFlag.AlignLeft
+        other = Qt.AlignmentFlag.AlignLeft if rtl else Qt.AlignmentFlag.AlignRight
+        flags = Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignAbsolute
+        box = QRectF(far if rtl else near, 0, room, self.height())  # between the icon and the check
         p.setFont(f)
         p.setPen(QColor(theme.TEXT))
-        right = 40 if on else 12
-        hint_w = 0
-        if self.hint:
-            hf = theme.font(12, QFont.Weight.Medium)
-            hint_w = QFontMetrics(hf).horizontalAdvance(self.hint) + 12
-        room = self.width() - 12 - right - hint_w
-        text = QFontMetrics(f).elidedText(self.text(), Qt.TextElideMode.ElideRight, int(room))
-        side = Qt.AlignmentFlag.AlignRight if rtl else Qt.AlignmentFlag.AlignLeft
-        far = Qt.AlignmentFlag.AlignLeft if rtl else Qt.AlignmentFlag.AlignRight
-        flags = Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignAbsolute
-        p.drawText(QRectF(12, 0, self.width() - 24, self.height()), flags | side, text)
-        if self.hint:
-            p.setFont(theme.font(12, QFont.Weight.Medium))
+        p.drawText(box, flags | side, text)
+        if hint:
+            p.setFont(hf)
             p.setPen(QColor(theme.FAINT))
-            p.drawText(QRectF(12, 0, self.width() - 12 - right, self.height()), flags | far, self.hint)
+            p.drawText(box, flags | other, hint)
         if on:
             p.setPen(QPen(QColor(theme.ACCENT), 2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
             x = 14 if rtl else self.width() - 26
             mid = self.height() / 2
             p.drawPolyline([QPointF(x, mid), QPointF(x + 4, mid + 4), QPointF(x + 11, mid - 4)])
+        cut = text != self.text() or hint != self.hint
+        tip = plain("\n".join(t for t in (self.text(), self.hint) if t)) if cut else ""
+        if tip != self.toolTip():
+            self.setToolTip(tip)
 
 
 class ActionList(QWidget):
-    """Exclusive rows of things a button can do. Same interface as ChoiceList; `hints` puts a
-    short text (a key combination) at the right of each row."""
+    """Exclusive rows of things to choose from. Same interface as ChoiceList; `hints` puts a short
+    text (a key combination, a window class) at the far side of a row, `icons` an icon before its
+    name, `words` more words filter() finds it by. Each is {row number: …}."""
 
     changed = Signal(object)
 
-    def __init__(self, choices, hints=None, parent=None):
+    def __init__(self, choices, hints=None, parent=None, icons=None, words=None):
         super().__init__(parent)
         col = QVBoxLayout(self)
         col.setContentsMargins(0, 0, 0, 0)
@@ -897,7 +933,7 @@ class ActionList(QWidget):
         self.group = QButtonGroup(self)
         self.values = []
         for i, (value, label) in enumerate(choices):
-            b = ActionRow(label, (hints or {}).get(i, ""))
+            b = ActionRow(label, (hints or {}).get(i, ""), icon=(icons or {}).get(i), words=(words or {}).get(i, ""))
             self.group.addButton(b, i)
             self.values.append(value)
             col.addWidget(b)
@@ -907,11 +943,11 @@ class ActionList(QWidget):
     set_value = ChoiceList.set_value
 
     def filter(self, text):
-        """Show only the rows whose name or keys contain `text`; how many are left."""
+        """Show only the rows whose name, far text or search words contain `text`; how many are left."""
         text = text.casefold().strip()
         shown = 0
         for b in self.group.buttons():
-            match = not text or text in b.text().casefold() or text in getattr(b, "hint", "").casefold()
+            match = not text or any(text in part.casefold() for part in (b.text(), b.hint, b.words))
             b.setVisible(match)
             shown += match
         return shown

@@ -88,3 +88,78 @@ def test_a_long_status_ends_in_an_ellipsis_and_shows_whole_on_hover(app):
 def QLabel_text(label):
     from PySide6.QtWidgets import QLabel
     return QLabel.text(label)
+
+
+def test_a_row_shortens_its_name_and_its_far_text_and_shows_them_whole_on_hover(app):
+    from g502hub.gui.widgets import ActionRow
+    fits = ActionRow("Kate", "org.kde.kate")
+    fits.resize(376, 38)
+    assert not fits.grab().isNull() and fits.shown() == ("Kate", "org.kde.kate") and fits.toolTip() == ""
+    long_class = ActionRow("Kate", "com.example." + "x" * 60)
+    long_class.resize(376, 38)
+    long_class.grab()
+    name, far = long_class.shown()  # the far text gives way, cut in its middle: both its ends tell
+    assert name == "Kate" and far.startswith("com.ex") and far.endswith("xxx") and "…" in far and len(far) < 60
+    assert long_class.toolTip() == "Kate\ncom.example." + "x" * 60  # whole here
+    long_name = ActionRow("Entwicklungsumgebung " * 4, "org.kde.kate")
+    long_name.resize(376, 38)
+    long_name.grab()
+    name, far = long_name.shown()  # a long name gives way to a short far text
+    assert name.startswith("Entwicklungsumgebung") and name.endswith("…") and far == "org.kde.kate"
+    assert long_name.toolTip() == "Entwicklungsumgebung " * 4 + "\norg.kde.kate"
+    both = ActionRow("Entwicklungsumgebung " * 4, "com.example." + "x" * 60)
+    both.resize(376, 38)
+    name, far = both.shown()  # both long: each keeps about half
+    assert name.endswith("…") and len(name) > 12 and "…" in far and len(far) > 12
+    no_room = ActionRow("<b>Kate</b>", "org.kde.kate")  # a name from a file shows as it's written
+    no_room.resize(60, 38)
+    no_room.grab()
+    assert no_room.shown()[1] == "" and no_room.toolTip() == "<p>&lt;b&gt;Kate&lt;/b&gt;\norg.kde.kate</p>"
+    no_room.resize(376, 38)
+    no_room.grab()
+    assert no_room.shown() == ("<b>Kate</b>", "org.kde.kate") and no_room.toolTip() == ""
+    keys = ActionRow("Fenster schließen", "Alt+F4")  # as on the Buttons page: nothing is cut there
+    keys.resize(376, 38)
+    assert keys.shown() == ("Fenster schließen", "Alt+F4")
+
+
+def test_a_row_with_an_icon_mirrors_for_right_to_left(app):
+    from PySide6.QtGui import QColor, QIcon, QPixmap
+    from g502hub.gui.widgets import ActionRow
+    red = QPixmap(48, 48)
+    red.fill(QColor("#ff0000"))
+    row = ActionRow("Kate", "org.kde.kate", icon=QIcon(red), words="text editor")
+
+    def is_red(x):
+        color = row.grab().toImage().pixelColor(x, 19)
+        return color.red() > 200 and color.green() < 60 and color.blue() < 60
+
+    row.resize(376, 38)
+    assert is_red(22) and not is_red(376 - 22)  # before the name
+    row.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+    assert is_red(376 - 22) and not is_red(22)
+    row.setChecked(True)  # with its check at the other side
+    assert is_red(376 - 22) and not is_red(22)
+    plain_row = ActionRow("Kate", "org.kde.kate")  # without one, nothing is kept free for it
+    plain_row.resize(376, 38)
+    assert plain_row.icon().isNull() and not plain_row.grab().isNull()
+
+
+def test_rows_are_found_by_their_search_words_too(app):
+    from g502hub.gui.widgets import ActionList
+    rows = ActionList([("a", "Kate"), ("b", "Dolphin"), ("c", "Konsole")],
+                      hints={0: "org.kde.kate", 1: "org.kde.dolphin"},
+                      words={0: "Advanced Text Editor", 1: "File Manager"})
+
+    def left(text):
+        assert rows.filter(text) == len([b for b in rows.group.buttons() if not b.isHidden()])
+        return [b.text() for b in rows.group.buttons() if not b.isHidden()]
+
+    assert left("") == ["Kate", "Dolphin", "Konsole"]
+    assert left("ko") == ["Konsole"] and left("ORG.KDE") == ["Kate", "Dolphin"]  # the name, the far text
+    assert left("file man") == ["Dolphin"] and left("  editor ") == ["Kate"]  # the words
+    assert left("zzz") == []
+    picked = []
+    rows.changed.connect(picked.append)
+    rows.group.button(1).click()
+    assert picked == ["b"] and rows.value() == "b"

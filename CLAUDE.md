@@ -214,7 +214,7 @@ g502hub/gui/pages/       lighting, assignments, sensitivity, profiles, computer_
                          scripts, games, settings, about
 g502hub/gui/theme.py     colors, stylesheet, painted icons; widgets.py: shared widgets
 g502hub/gui/labels.py    translated names (buttons in HERO-slot order); i18n.py: languages
-g502hub/gui/system.py    autostart, OSD, udev rule + PermissionFix; updates.py: update check
+g502hub/gui/system.py    autostart, OSD, pick_window (KWin says which window gets clicked), udev rule + PermissionFix; updates.py: update check
 tools/                   hidpp_probe.py, new_mouse.py, screenshots.py, update-translations.sh,
                          deploy-site.sh, install-desktop.sh, check-aur.sh, source-archive.sh
 bridge/logitechled/      LogitechLed.dll stand-in (freestanding C) for Proton games

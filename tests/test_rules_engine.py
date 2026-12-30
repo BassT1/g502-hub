@@ -267,3 +267,23 @@ def test_a_game_rule_takes_the_game_cover():
         context.Media("spotify", "Spotify", "Song", "", "", "", "Playing", "https://i.scdn.co/image/a"),))
     assert art_for(Rule("Dota", "game", "570", lighting="art"), ctx) == "/steam/570/header.jpg"
     assert art_for(Rule("Music", "app", "dota2", lighting="art"), ctx) == "https://i.scdn.co/image/a"
+
+
+def window(name):
+    return context.Context(app=name, title="", pid=None, game=None, media=())
+
+
+def test_every_window_in_front_since_the_start_is_remembered(engine, monkeypatch):
+    for n in range(30):
+        tick(engine, window(f"app{n}"))
+    assert engine.seen_apps == [f"app{n}" for n in range(29, 17, -1)]  # the menus still offer the 12 newest
+    assert all(f"app{n}" in engine.seen_session for n in range(30))  # the editor's line knows them all
+    tick(engine, window(""))  # a window without a class is nothing to remember
+    tick(engine, window("  Org.KDE.Kate "))
+    assert "" not in engine.seen_session and "org.kde.kate" in engine.seen_session  # as a rule compares them
+    monkeypatch.setattr(rules_engine, "SEEN_SESSION", 40)  # and not without end
+    tick(engine, window("app0"))  # in front again: among the newest once more
+    for n in range(100, 138):
+        tick(engine, window(f"app{n}"))
+    assert len(engine.seen_session) == 40
+    assert "app0" in engine.seen_session and "app137" in engine.seen_session and "app1" not in engine.seen_session

@@ -5,7 +5,7 @@ import shlex
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QProcess, Signal
+from PySide6.QtCore import SLOT, QCoreApplication, QObject, QProcess, QTimer, Signal, Slot
 
 import g502hub
 
@@ -85,6 +85,68 @@ def show_osd(text, icon="input-mouse"):
                                         "org.kde.osdService", "showText")
     msg.setArguments([icon, text])
     return bus.send(msg)
+
+
+# ------------------------------------------------------------ click a window
+
+PICK_WINDOW_TIMEOUT_MS = 5 * 60 * 1000  # the crosshair stays until a window is clicked: give them time
+CANCELLED = "cancelled"
+_picking = set()  # the questions that wait for their answer (kept here, or they would be dropped)
+
+
+class _WindowPick(QObject):
+    """One question to KWin. Its answer comes to one of the two slots; done() is called once."""
+
+    def __init__(self, done):
+        super().__init__(QCoreApplication.instance())  # the app's: it goes when Qt is done with it, not sooner
+        self._done = done
+        _picking.add(self)
+
+    @Slot("QVariantMap")
+    def answered(self, info):
+        if isinstance(info, dict):
+            self.finish({str(key): value for key, value in info.items()}, None)
+        else:
+            self.finish(None, "KWin's answer isn't about a window")
+
+    @Slot("QDBusError", "QDBusMessage")
+    def failed(self, error, _message=None):
+        name = error.name()
+        self.finish(None, CANCELLED if name == "org.kde.KWin.Error.UserCancel" else f"{name}: {error.message()}")
+
+    def finish(self, info, error):
+        if self in _picking:
+            _picking.discard(self)
+            self.deleteLater()
+            self._done(info, error)
+
+
+def pick_window(done, timeout_ms=PICK_WINDOW_TIMEOUT_MS):
+    """KWin's own "which window is this?" (KDE Plasma): the pointer becomes a crosshair until a
+    window is clicked; Esc cancels.
+
+    Returns at once and raises nothing of its own. done(info, error) is called once, on this
+    thread, when the answer is there: info is what KWin says of the window clicked
+    ({"resourceClass": …, "desktopFile": …, "caption": …, "pid": …}) and error None; or info is None
+    and error is CANCELLED, or why there's no answer (no bus, no KWin, no click in time)."""
+    pick = _WindowPick(done)
+    try:
+        from PySide6.QtDBus import QDBusConnection, QDBusMessage
+        bus = QDBusConnection.sessionBus()
+        if not bus.isConnected():
+            return pick.finish(None, "no session bus")
+        call = QDBusMessage.createMethodCall("org.kde.KWin", "/KWin", "org.kde.KWin", "queryWindowInfo")
+        sent = bus.callWithCallback(call, pick, SLOT("answered(QVariantMap)"),
+                                    SLOT("failed(QDBusError,QDBusMessage)"), int(timeout_ms))
+    except Exception as e:  # no QtDBus, say
+        return pick.finish(None, f"{type(e).__name__}: {e}")
+    if not sent:
+        return pick.finish(None, "the question couldn't be sent")
+    # Qt answers by then, with a timeout at the latest; should it not, the page still hears back
+    late = QTimer(pick, singleShot=True, interval=int(timeout_ms) + 5000)
+    late.timeout.connect(lambda: pick.finish(None, "no answer"))
+    late.start()
+    return None
 
 
 # ------------------------------------------------------------ permissions
