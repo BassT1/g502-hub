@@ -36,8 +36,8 @@ def run(script, *args, home=None):
 
 
 def test_the_app_starts_without_numpy():
-    """It takes some 40 ms and 10 MB and starts a dozen threads: for the picture maths of live effects, the
-    color wheel and a photo with lights in it, not for an app waiting in the tray."""
+    """It takes some 40 ms and 10 MB and starts a dozen threads: for the picture maths of live effects
+    and a photo with lights in it, not for an app waiting in the tray."""
     out = run("import sys, g502hub.gui.app, g502hub.cli; print('numpy' in sys.modules)")
     assert out == "False"
 
@@ -145,3 +145,33 @@ tell(in_the_tray, "numpy" in sys.modules, red, lights())
         assert r > 150 and g < 90 and b < 90
     for r, g, b in off:  # dark plastic, not the blue of the photo
         assert max(r, g, b) < 110 and b - r < 30
+
+
+def test_no_page_takes_numpy_while_live_lighting_is_off(tmp_path):
+    """On a mouse whose picture has no lights in it, nothing at all does: not the color wheel either."""
+    out = run(WINDOW + """
+from g502hub.gui import widgets
+window.show()
+for page in app_mod.RAIL:
+    window.open_page(page)
+    app.processEvents()
+    window.grab()  # painted, too
+tell("numpy" in sys.modules, None not in window.pages, len(window.findChildren(widgets._HueSatWheel)))
+""", "g502-x-plus", home=tmp_path)
+    numpy, every_page, wheels = json.loads(out)
+    assert not numpy and every_page and wheels
+
+
+@pytest.mark.parametrize("effect", [
+    # a cover's colors, a picture of the screen, sound
+    "cover = QImage(64, 64, QImage.Format.Format_RGB32); cover.fill(QColor('red')); done = live.art_palette(cover)[1]",
+    "from g502hub.effects import screen; done = lightfx.sample(screen.rgb_from_buffer(bytes([255, 0, 0] * 64), 8, 8, 24))",
+    "from g502hub.effects import audio; import numpy; done = [audio.Analyzer().feed(numpy.ones(4096)).level > 0.9, 0, 0]",
+])
+def test_an_effect_that_needs_numpy_gets_it(effect):
+    """The first one to start in an app that has done without it."""
+    out = run("import json, sys\nfrom PySide6.QtGui import QColor, QImage\nfrom g502hub import lightfx\n"
+              f"from g502hub.gui import live\nbefore = 'numpy' in sys.modules\n{effect}\n"
+              "print(json.dumps([before, 'numpy' in sys.modules, [float(c) for c in done]]))")
+    before, after, color = json.loads(out)
+    assert not before and after and color == pytest.approx([1, 0, 0], abs=0.02)

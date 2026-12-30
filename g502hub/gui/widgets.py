@@ -5,7 +5,7 @@ from functools import lru_cache
 from math import atan2, cos, hypot, pi, sin
 
 from PySide6.QtCore import QPointF, QRect, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QConicalGradient, QFont, QFontMetrics, QImage, QLinearGradient, QPainter, QPen
+from PySide6.QtGui import QColor, QConicalGradient, QFont, QFontMetrics, QImage, QLinearGradient, QPainter, QPen, QRadialGradient
 from PySide6.QtGui import Qt as GuiQt
 from PySide6.QtWidgets import (QAbstractButton, QButtonGroup, QCheckBox, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel,
                                QLineEdit, QPushButton, QSizePolicy, QSlider, QSpinBox, QStyle,
@@ -351,20 +351,24 @@ class _HueSatWheel(QWidget):
     @staticmethod
     @lru_cache(maxsize=4)  # each color picker shows the same wheel: draw it once (QImage is shared, read-only)
     def _render(size, dpr=2):
-        import numpy as np  # here, not at the top: see lightfx
+        """By Qt, not pixel by pixel with numpy, which would be loaded for this alone (see lightfx)."""
         n = size * dpr
-        y, x = np.mgrid[0:n, 0:n].astype(np.float32)
-        c = (n - 1) / 2
-        dx, dy = (x - c) / c, (c - y) / c
-        r = np.hypot(dx, dy)
-        hue6 = (np.arctan2(dy, dx) / (2 * np.pi) % 1.0) * 6
-        # HSV -> RGB at full value: f(n) = 1 - S * clamp(min(k, 4 - k), 0, 1), k = (n + H/60) mod 6
-        k = (np.array([5, 3, 1], np.float32) + hue6[..., None]) % 6
-        rgb = 1 - np.clip(r, 0, 1)[..., None] * np.clip(np.minimum(k, 4 - k), 0, 1)
-        alpha = np.clip((1 - r) * c + 0.5, 0, 1)[..., None]  # antialiased rim
-        bgra = np.concatenate([rgb[..., ::-1] * alpha, alpha], -1)  # premultiplied, memory order
-        data = (bgra * 255 + 0.5).astype(np.uint8).tobytes()
-        image = QImage(data, n, n, n * 4, QImage.Format.Format_ARGB32_Premultiplied).copy()
+        c, r = n / 2, (n - 1) / 2
+        hue = QConicalGradient(c, c, 0)
+        for i in range(7):  # full red, yellow, green, cyan, blue, magenta and red again: even steps in between
+            hue.setColorAt(i / 6, QColor.fromHsvF(i % 6 / 6, 1, 1))
+        white = QRadialGradient(c, c, r)  # what saturation leaves of it, from all in the middle to none
+        white.setColorAt(0, QColor(255, 255, 255))
+        white.setColorAt(1, QColor(255, 255, 255, 0))
+        image = QImage(n, n, QImage.Format.Format_ARGB32_Premultiplied)
+        image.fill(Qt.GlobalColor.transparent)
+        p = QPainter(image)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(Qt.PenStyle.NoPen)
+        for brush in (hue, white):
+            p.setBrush(brush)
+            p.drawEllipse(QPointF(c, c), r, r)
+        p.end()
         image.setDevicePixelRatio(dpr)
         return image
 
