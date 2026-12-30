@@ -260,7 +260,9 @@ class GamesPage(Page):
         self.toast = None  # set by the window: a note with Undo
         self.editing = None
         self.editing_new = False
-        self._also_for = None  # the value the rule's other names (Rule.also) belong to, lower case
+        # The value the rule's other names (Rule.also) belong to, lower case; None once the field
+        # was typed in: they came with a chosen program, and the rule then looks for what was typed
+        self._also_for = None
         self._origin = (None, None, None)  # what the picker put in the rule: (apps kind, value, name)
         self._default_names = set()  # names the rule has that the user didn't choose
         self._problem = False  # the line under the value says why the rule can't be saved yet
@@ -513,6 +515,7 @@ class GamesPage(Page):
         value_row = QHBoxLayout()
         value_row.setSpacing(8)
         self.value = QLineEdit()
+        self.value.textEdited.connect(self._value_typed)  # by hand only, not what a choice put there
         self.value.textChanged.connect(self._value_changed)
         value_row.addWidget(self.value, 1)
         self.choose_btn = ElideButton(self.tr("Choose…"))  # for an app: from the installed programs
@@ -523,6 +526,10 @@ class GamesPage(Page):
         col.addWidget(self.recent)
         self.value_hint = muted("", "Faint")
         col.addWidget(self.value_hint)
+        self.also_hint = muted("", "Faint")  # the other window names an app rule looks for, while it has any
+        self.also_hint.setTextFormat(Qt.TextFormat.PlainText)  # they come from files
+        self.also_hint.hide()
+        col.addWidget(self.also_hint)
 
         self.lighting_box = QWidget()  # hidden for a mouse without lights
         lcol = QVBoxLayout(self.lighting_box)
@@ -640,18 +647,35 @@ class GamesPage(Page):
             for v in seen:
                 self.recent.addItem(v if len(v) <= 50 else v[:49] + "…", v)
         self.recent.setVisible(bool(seen))
+        self._show_also()
+
+    def _value_typed(self, _text=""):
+        """Typed in by hand: the rule looks for what the field says and nothing else. A program's
+        other names came with a choice (the picker, or a saved rule), and go at the first key."""
+        self._also_for = None
+        self._value_changed()
 
     def _value_changed(self, _text=""):
         self._problem = False
         self._show_check()
+        self._show_also()
 
     def _names(self):
         """The window classes the rule in the editor would match, lower case: what the field holds,
         and the program's other names while the field still holds what they came with."""
         value = self.value.text().strip().lower()
-        if not value:
+        if not value or self.editing is None:
             return []
         return [value] + ([n.lower() for n in self.editing.also] if value == self._also_for else [])
+
+    def _show_also(self):
+        """Under the line: the other window names the rule looks for, so that none is hidden."""
+        others = self._names()[1:] if self.trigger.value() == "app" else []
+        self.also_hint.setVisible(bool(others))
+        if others:
+            self.also_hint.setText(self.tr("Also matches windows called {names}.").format(
+                names=", ".join(short(n) for n in others)))
+            self.also_hint.setToolTip(", ".join(others) if any(n != short(n) for n in others) else "")
 
     def _check_text(self):
         """For an app: is a window by the rule's names in front, or was one since the app started?"""

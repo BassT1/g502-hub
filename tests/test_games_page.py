@@ -269,6 +269,7 @@ SEEN = "{name} has been in front since G502 Hub started. The rule matches."
 IN_FRONT = "{name} is in front right now. The rule matches."
 CANT_TELL = ("G502 Hub can't tell from this file what its window is called. Open the program once, then pick it "
              "from “Recently in front”.")
+ALSO = "Also matches windows called {names}."
 
 
 def window(name):
@@ -375,8 +376,8 @@ def test_typing_over_a_chosen_program_drops_its_other_names(app, monkeypatch):
     page.recent.activated.emit(page.recent.count() - 1)
     assert saved() == ("app", "vlc", [])
     page.edit(mine)
-    page.value.setText("mpv")
-    page.value.setText(" Org.KDE.Kate ")  # typed back, whatever the case: they're that name's again
+    page.recent.addItem("Org.KDE.Kate", " Org.KDE.Kate ")  # the same program from "Recently seen…", whatever
+    page.recent.activated.emit(page.recent.count() - 1)  # the case: they're still that name's
     assert saved() == ("app", "Org.KDE.Kate", ["kate"])
     page.edit(mine)
     page.trigger.set_value("title")  # another kind of rule has no use for them
@@ -388,6 +389,66 @@ def test_typing_over_a_chosen_program_drops_its_other_names(app, monkeypatch):
     row(page.installed_list, "Discord").click()
     page.value.setText("discord")  # the name of its other window, typed: alone
     assert saved() == ("app", "discord", [])
+
+
+def test_a_programs_other_window_names_are_shown_and_go_once_the_field_is_typed_in(app, monkeypatch):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from g502hub.gui import theme
+    from g502hub.gui.app import PANEL_WIDTH
+    page, engine = picker(monkeypatch)
+    assert page.also_hint.isHidden()
+    row(page.installed_list, "Discord").click()
+    assert (page.value.text(), page.editing.also) == ("com.discordapp.discord", ["discord"])
+    # nothing the rule looks for is hidden: the second name stands under the first
+    assert not page.also_hint.isHidden() and page.also_hint.text() == ALSO.format(names="discord")
+    QTest.keyClicks(page.value, "x")  # typed in: the rule looks for what the field says, and nothing else
+    assert page.value.text() == "xcom.discordapp.discord" and page.also_hint.isHidden()
+    QTest.keyClick(page.value, Qt.Key.Key_Backspace)  # also when the same name stands there again
+    assert page.value.text() == "com.discordapp.discord" and page.also_hint.isHidden()
+    page._save()
+    rule = engine.add.call_args.args[0]
+    assert (rule.value, rule.also) == ("com.discordapp.discord", [])
+    assert rule.matches(window("com.discordapp.discord")) and not rule.matches(window("discord"))
+
+    mine = Rule("Writing", "app", "org.kde.kate", slot=2, also=["kate", "Kate-Editor"])
+    page.edit(mine)  # a rule that has them says so each time it's opened
+    assert not page.also_hint.isHidden() and page.also_hint.text() == ALSO.format(names="kate, kate-editor")
+    page.value.setText("mpv")  # another program from "Recently seen…": not its names
+    assert page.also_hint.isHidden()
+    page.value.setText("org.kde.kate")
+    assert not page.also_hint.isHidden()
+    page.trigger.set_value("title")  # only a rule for an app has them
+    page.trigger.changed.emit("title")
+    assert page.also_hint.isHidden()
+    page.trigger.set_value("app")
+    page.trigger.changed.emit("app")
+    assert not page.also_hint.isHidden()
+    page._save()  # the field left alone: the saved rule has what the line said
+    assert engine.update.call_args.args[0].also == ["kate", "Kate-Editor"]
+    page.edit(mine)
+    QTest.keyClick(page.value, Qt.Key.Key_Space)  # a key that changes nothing a rule compares: typed all the same
+    assert page.also_hint.isHidden()
+    page._save()
+    assert (engine.update.call_args.args[0].value, engine.update.call_args.args[0].also) == ("org.kde.kate", [])
+    page.edit(mine)
+    QTest.keyClicks(page.value, "x")
+    page.choose_btn.click()  # chosen again: its names come with it again
+    row(page.installed_list, "Kate").click()
+    assert page.also_hint.text() == ALSO.format(names="kate") and not page.also_hint.isHidden()
+    page.edit(Rule("Plain", "app", "mpv"))
+    assert page.also_hint.isHidden()
+    page.edit(Rule("Game", "game", "570", also=["kate"]))
+    assert page.also_hint.isHidden()
+
+    long = Rule("Long", "app", "tool", also=["com.example." + "x" * 60, "short"])  # no spaces to wrap at
+    page.panel.setStyleSheet(theme.STYLESHEET)  # the fonts the window has
+    page.edit(long)
+    assert page.also_hint.text() == ALSO.format(names="com.example." + "x" * 27 + "…, short")
+    assert page.also_hint.toolTip() == "com.example." + "x" * 60 + ", short"  # whole here
+    assert page.pages.pages[1].minimumSizeHint().width() <= PANEL_WIDTH - 64
+    page.edit(Rule("Markup", "app", "tool", also=["<b>bold</b>"]))  # a name from a file shows as it's written
+    assert page.also_hint.textFormat() == Qt.TextFormat.PlainText and "<b>bold</b>" in page.also_hint.text()
 
 
 def test_the_line_under_the_app_says_whether_its_window_was_seen(app, monkeypatch):
