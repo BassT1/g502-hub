@@ -4,8 +4,8 @@ import os
 import sys
 import time
 
-from PySide6.QtCore import QCoreApplication, QPoint, Qt, QTimer, QUrl
-from PySide6.QtGui import QAction, QColor, QDesktopServices, QGuiApplication, QKeySequence, QShortcut
+from PySide6.QtCore import QCoreApplication, QPoint, QSize, Qt, QTimer, QUrl
+from PySide6.QtGui import QAction, QColor, QDesktopServices, QGuiApplication, QKeySequence, QRegion, QShortcut
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QFrame, QHBoxLayout, QLabel,
                                QMainWindow, QMenu, QPushButton, QSizePolicy, QStackedWidget, QSystemTrayIcon,
@@ -53,6 +53,7 @@ RAIL_BOTTOM = (SettingsPage, AboutPage)
 MENU_PROFILES = 8  # computer profiles listed in the top bar's menu; the rest are on the Profiles page
 RAIL_COMPACT_BELOW = 720  # a window this low gets shorter rail buttons
 PANEL_WIDTH = 440  # the settings column
+RELEASE_AFTER_MS = 1000  # closed to the tray for this long, the window gives back what only showing it takes
 
 
 class Searching(QWidget):
@@ -994,12 +995,34 @@ class MainWindow(QMainWindow):
             self._tour_pending = False
             QTimer.singleShot(400, self.start_tour)
 
+    def release(self):
+        """In the tray, give back what only a window that shows needs: the pictures drawn at its size, and the
+        buffers it is painted in, which the desktop keeps for a hidden window too. For a maximised window on a
+        4K screen that is 140 to 170 MB, about half of what the app holds by then, and all of it is made again
+        the moment the window is shown."""
+        if self.isVisible():
+            return  # opened again meanwhile
+        self.backdrop.release()
+        self.view.release()
+        store = self.backingStore()  # None until the window has been shown once
+        # Qt can take the platform window from a hidden window (it does when the screens change), and the
+        # store can't be reached without it: then the buffers stay until the window shows again.
+        if (store is not None and store.size() != QSize(1, 1)
+                and self.testAttribute(Qt.WidgetAttribute.WA_WState_Created)):
+            # Qt has no call to drop a hidden window's buffers, so its store is made one pixel large. The window
+            # itself stays as it is (its size, maximised or not, its screen): when it shows again Qt finds the
+            # store isn't the window's size, makes it so and paints all of it, as it does after a resize.
+            store.resize(QSize(1, 1))
+            store.beginPaint(QRegion(0, 0, 1, 1))  # Wayland lets the buffers go when the store is next painted
+            store.endPaint()
+
     def closeEvent(self, e):
         prefs = settings.load()
         if self.tray is not None and prefs.get("close_to_tray", True):
             # Keep rules, app macros, live lighting and the DPI popup going from the tray
             e.ignore()
             self.hide()
+            QTimer.singleShot(RELEASE_AFTER_MS, self.release)
             if not prefs.get("tray_hint_shown"):
                 settings.update(tray_hint_shown=True)
                 self.tray.showMessage("G502 Hub", self.tr("G502 Hub keeps running in the tray. Quit it from the "

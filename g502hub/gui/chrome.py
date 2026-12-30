@@ -856,6 +856,10 @@ class Backdrop(QWidget):
             self._cache, self._key = pix, key
         return self._cache
 
+    def release(self):
+        """Give the picture back, which is as large as the window: it's drawn again when next painted."""
+        self._cache = self._key = None
+
     def resizeEvent(self, e):
         super().resizeEvent(e)
         self.update()

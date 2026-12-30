@@ -1,4 +1,4 @@
-"""What the app gives back: a menu when it closes."""
+"""What the app gives back: a menu when it closes, the window's pictures and buffers in the tray."""
 
 import os
 import re
@@ -12,12 +12,14 @@ import pytest
 
 pytest.importorskip("PySide6")
 import shiboken6  # noqa: E402
-from PySide6.QtCore import QCoreApplication, QEvent, QEventLoop, QPoint, QPointF, Qt, QTimer  # noqa: E402
+from PySide6.QtCore import QCoreApplication, QEvent, QEventLoop, QPoint, QPointF, QSize, Qt, QTimer  # noqa: E402
 from PySide6.QtGui import QMouseEvent  # noqa: E402
-from PySide6.QtWidgets import QApplication, QMainWindow, QMenu, QWidget, QWidgetAction  # noqa: E402
+from PySide6.QtWidgets import (QApplication, QDialog, QMainWindow, QMenu, QVBoxLayout, QWidget,  # noqa: E402
+                               QWidgetAction)
 
 from g502hub import scripts  # noqa: E402
 from g502hub.gui import app as app_mod, chrome  # noqa: E402
+from g502hub.gui.mouse_view import MouseView  # noqa: E402
 from g502hub.rules import Rule  # noqa: E402
 
 GUI = Path(app_mod.__file__).parent
@@ -327,3 +329,231 @@ def test_a_plain_menu_is_always_given_to_a_button_or_the_tray():
             assert re.search(rf"\.set(Context)?Menu\({re.escape(name)}\)", source), f"{path.name}: {name}"
         assert len(re.findall(r"\bQMenu\(", source)) == len(re.findall(r"^\s*[\w.]+ = QMenu\(", source, re.M)), path.name
     assert made >= 3
+
+
+# ------------------------------------------------------------ the window, closed to the tray
+
+class Shell(app_mod.MainWindow):
+    """The window's own part in closing to the tray and showing again: no mouse, pages or engines."""
+
+    def __init__(self, tray=True):
+        QMainWindow.__init__(self)
+        self.log = []
+        self.backdrop = chrome.Backdrop()
+        self.view = MouseView()
+        self.backdrop.stage = self.view
+        QVBoxLayout(self.backdrop).addWidget(self.view)
+        self.setCentralWidget(self.backdrop)
+        self.resize(900, 620)
+        self.pages, self.side = [None], SimpleNamespace(currentIndex=lambda: 0)
+        self.state = SimpleNamespace(sync_leds=lambda older_than: self.log.append("leds"))
+        self.tray = SimpleNamespace(showMessage=lambda *a: self.log.append("hint")) if tray else None
+
+    def resizeEvent(self, e):  # the rail's part isn't here
+        QMainWindow.resizeEvent(self, e)
+
+    def show_page(self, i):
+        self.pages[i] = object()
+        self.log.append("page")
+
+    def start_tour(self):
+        self.log.append("tour")
+
+    def quit(self):
+        self.log.append("quit")
+
+    def kept(self):
+        """What it holds for showing: the room light, the photo, its floor, and a store of its own size."""
+        store = self.backingStore()
+        return (self.backdrop._cache is not None, self.view._photo is not None, self.view._backdrop is not None,
+                store is not None and store.size() == self.size())
+
+
+@pytest.fixture
+def prefs(monkeypatch):
+    """The app's settings, not the ones of whoever runs the tests."""
+    saved = {"close_to_tray": True, "tray_hint_shown": True}
+    monkeypatch.setattr(app_mod.settings, "load", lambda: dict(saved))
+    monkeypatch.setattr(app_mod.settings, "update", lambda **kw: saved.update(kw))
+    monkeypatch.setattr(app_mod, "RELEASE_AFTER_MS", 0)
+    return saved
+
+
+def on_screen(window):
+    """The pixels in the window's store: what the desktop is given to show."""
+    return window.screen().grabWindow(window.winId()).toImage()
+
+
+def shown(app, window, how=None):
+    (how or window.show)()
+    settle(app)
+    assert window.isVisible() and window.kept() == (True, True, True, True)
+    picture = on_screen(window)
+    assert picture.size() == window.size() and picture == window.grab().toImage()  # all of it painted
+    return picture
+
+
+def to_tray(app, window):
+    window.close()
+    assert window.isHidden()
+    settle(app)  # the moment later
+    settle(app)
+
+
+def test_the_pictures_are_given_back_and_drawn_again(app):
+    backdrop, view = chrome.Backdrop(), MouseView()
+    for widget, held in ((backdrop, ("_cache", "_key")), (view, ("_photo", "_photo_key", "_backdrop", "_backdrop_key"))):
+        widget.resize(640, 480)
+        before = widget.grab().toImage()
+        assert all(getattr(widget, name) is not None for name in held)
+        widget.release()
+        assert all(getattr(widget, name) is None for name in held)
+        widget.release()  # with nothing to give
+        assert widget.grab().toImage() == before and getattr(widget, held[0]) is not None
+        widget.deleteLater()
+
+
+def test_closed_to_the_tray_the_window_gives_its_pictures_and_buffers_back(app, prefs, monkeypatch):
+    monkeypatch.setattr(app_mod, "RELEASE_AFTER_MS", 60_000)
+    window = Shell()
+    shown(app, window)
+    window.close()
+    settle(app)
+    assert window.isHidden() and window.kept() == (True, True, True, True)  # not in the middle of closing
+    assert window.log == ["page", "leds"]  # it stays in the tray: nothing quits
+    window.release()  # the moment later
+    assert window.kept() == (False, False, False, False) and window.backingStore().size() == QSize(1, 1)
+    window.deleteLater()
+
+
+@pytest.mark.parametrize("maximised", [False, True])
+def test_the_window_comes_back_from_the_tray_as_it_was(app, prefs, maximised):
+    window = Shell()
+    before = shown(app, window, window.showMaximized if maximised else None)
+    size, place = window.size(), window.normalGeometry()
+    for _ in range(3):  # the tray icon, its menu and a second start all end in _show_window
+        to_tray(app, window)
+        assert window.kept() == (False, False, False, False)
+        assert (window.size(), window.isMaximized(), window.normalGeometry()) == (size, maximised, place)
+        assert shown(app, window, window._show_window) == before  # painted whole, and the same picture
+        assert (window.size(), window.isMaximized(), window.normalGeometry()) == (size, maximised, place)
+    assert window.log == ["page"] + ["leds"] * 4  # each showing still catches up with the mouse's lights
+    window.deleteLater()
+
+
+def test_the_tour_waiting_for_the_window_still_starts(app, prefs):
+    window = Shell()
+    shown(app, window)
+    to_tray(app, window)
+    window._tour_pending = True
+    shown(app, window, window._show_window)
+    assert window._tour_pending is False and window.log == ["page", "leds", "leds"]
+    window.deleteLater()  # the tour's own start, 400 ms on, goes with it
+
+
+def test_opened_again_before_the_moment_is_up_it_keeps_everything(app, prefs):
+    window = Shell()
+    before = shown(app, window)
+    window.close()
+    shown(app, window, window._show_window)
+    window.release()  # the moment is up, with the window open again
+    assert window.kept() == (True, True, True, True) and on_screen(window) == before
+    window.deleteLater()
+
+
+def test_a_window_never_shown_or_closed_twice_is_no_trouble(app, prefs):
+    window = Shell()
+    window.release()  # started in the tray: there's no store yet
+    assert window.backingStore() is None and window.kept() == (False, False, False, False)
+    window.close()  # closed without ever being shown
+    settle(app)
+    settle(app)
+    assert window.log == []
+    before = shown(app, window)
+    assert window.log == ["page", "leds"]  # its first showing builds the page, as ever
+    to_tray(app, window)
+    store = window.backingStore()
+    calls = []
+    watched = SimpleNamespace(size=store.size, resize=lambda *a: calls.append("resize"),
+                              beginPaint=lambda *a: calls.append("begin"), endPaint=lambda: calls.append("end"))
+    window.backingStore = lambda: watched
+    window.close()  # closed again while it is in the tray
+    settle(app)
+    settle(app)
+    window.release()
+    assert calls == []  # the store is one pixel already
+    del window.backingStore
+    assert shown(app, window, window._show_window) == before
+    window.deleteLater()
+
+
+def test_a_hidden_window_that_lost_its_platform_window_keeps_its_store(app, prefs, monkeypatch):
+    """Qt destroys a hidden window's platform window when the screens change. Its store is still there, but
+    painting on it without the window crashes on Wayland: the pictures go, the buffers wait for the next show."""
+    monkeypatch.setattr(app_mod, "RELEASE_AFTER_MS", 60_000)
+    window = Shell()
+    before = shown(app, window)
+    window.close()
+    window.windowHandle().destroy()
+    settle(app)
+    store, calls = window.backingStore(), []
+    watched = SimpleNamespace(size=store.size, resize=lambda *a: calls.append("resize"),
+                              beginPaint=lambda *a: calls.append("begin"), endPaint=lambda: calls.append("end"))
+    window.backingStore = lambda: watched
+    window.release()
+    assert calls == [] and (window.backdrop._cache, window.view._photo, window.view._backdrop) == (None, None, None)
+    del window.backingStore
+    assert shown(app, window, window._show_window) == before
+    window.close()  # and with its window back, the next time in the tray gives the buffers back too
+    window.release()
+    assert window.kept() == (False, False, False, False)
+    window.deleteLater()
+
+
+def test_closing_quits_where_the_app_doesnt_stay_in_the_tray(app, prefs):
+    prefs["close_to_tray"] = False
+    window, no_tray = Shell(), Shell(tray=False)
+    for w in (window, no_tray):
+        shown(app, w)
+        released = []
+        w.release = lambda released=released: released.append(1)
+        w.close()
+        settle(app)
+        settle(app)
+        assert w.log == ["page", "leds", "quit"] and released == []
+        w.deleteLater()
+    prefs["close_to_tray"] = True  # asked to stay, but there's no tray to stay in
+    last = Shell(tray=False)
+    shown(app, last)
+    last.close()
+    assert last.log == ["page", "leds", "quit"]
+    last.deleteLater()
+
+
+def test_minimised_the_window_keeps_everything(app, prefs):
+    window = Shell()
+    shown(app, window)
+    window.showMinimized()
+    settle(app)
+    settle(app)
+    assert window.isMinimized() and window.kept() == (True, True, True, True)
+    window.deleteLater()
+
+
+def test_a_menu_or_a_dialog_left_open_is_left_alone(app, prefs):
+    window = Shell()
+    before = shown(app, window)
+    reference = QDialog(window)  # the Lua reference: a window of its own that may stay open
+    reference.show()
+    menu = chrome.Menu(window.backdrop)
+    menu.row("Back up the mouse now", lambda: None)
+    menu.popup(QPoint(10, 10))
+    settle(app)
+    to_tray(app, window)
+    assert window.kept() == (False, False, False, False)
+    assert reference.isVisible() and shiboken6.isValid(menu) and menu.isVisible()
+    menu.close()
+    settle(app)
+    assert not shiboken6.isValid(menu)
+    assert shown(app, window, window._show_window) == before and reference.isVisible()
+    window.deleteLater()
