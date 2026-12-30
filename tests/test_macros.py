@@ -1,5 +1,6 @@
 import os
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -422,7 +423,7 @@ def test_stop_all_cuts_long_delays_short():
 
 
 def test_device_errors_are_reported_not_raised(monkeypatch):
-    def refuse():
+    def refuse(noticed):
         raise PermissionError(13, "Permission denied", "/dev/uinput")
     monkeypatch.setattr(macroplayer, "_UInputBackend", refuse)
     player = macroplayer.MacroPlayer()
@@ -497,3 +498,35 @@ def test_spy_open_error():
     s.start()
     assert s.state == "error" and "hidraw99" in s.error
     s.stop()
+
+
+def test_getting_ready_doesnt_wait_for_the_virtual_keyboard_to_be_readable(tmp_path, monkeypatch):
+    """evdev's UInput() also opens the event node of the device it made, and tries for two seconds when it
+    may not, as for everyone outside the "input" group: the window stood still that long, and a computer
+    profile came on that much later. Only the kernel's side is faked here, evdev's own code runs."""
+    uinput = pytest.importorskip("evdev.uinput")
+    (tmp_path / "input999" / "event999").mkdir(parents=True)  # what evdev looks for under /sys
+    monkeypatch.setattr(uinput, "_uinput", SimpleNamespace(
+        open=lambda node: os.open(tmp_path / "uinput", os.O_RDWR | os.O_CREAT),
+        set_phys=lambda fd, phys: None, set_prop=lambda fd, prop: None, enable=lambda fd, etype, code: None,
+        setup=lambda *a: None, create=lambda fd: None, close=os.close,
+        get_sysname=lambda fd: "../../../.." + str(tmp_path / "input999"),
+        maxnamelen=uinput._uinput.maxnamelen, __file__=uinput._uinput.__file__))
+    monkeypatch.setattr(uinput.UInput, "_verify", lambda self: None)  # it stats /dev/uinput
+    slept = []
+    monkeypatch.setattr(uinput, "time", SimpleNamespace(sleep=slept.append))
+
+    def no_right(path):
+        raise PermissionError(13, "Permission denied", path)
+    monkeypatch.setattr(uinput, "InputDevice", no_right)
+    player = macroplayer.MacroPlayer()
+    assert player.prepare() and slept == []
+    player.press("x", [("wheel", 1)], "once")
+    player.stop("x", wait=2)
+    player.close()
+    assert (tmp_path / "uinput").stat().st_size > 0  # what it plays still reaches the device
+    # Made by the first press itself (an app macro on one of the mouse's own profiles), it keeps the wait:
+    # that press would be gone before the desktop has noticed there's a new keyboard
+    player.press("x", [("wheel", 1)], "once")
+    assert sum(slept) > 1.5
+    player.close()

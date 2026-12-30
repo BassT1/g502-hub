@@ -67,10 +67,17 @@ def device_keys():
 
 
 class _UInputBackend:
-    def __init__(self):
+    def __init__(self, noticed=True):
+        """noticed: give the desktop time to notice the new device before anything is played."""
         from evdev import UInput
-        self.ui = UInput({EV_KEY: device_keys(), EV_REL: [REL_X, REL_Y, REL_HWHEEL, REL_WHEEL]},
-                         name="G502 Hub macros")
+
+        class Unread(UInput):
+            def _find_device(self, *args):
+                # evdev opens the new device to read it back too, which nothing here does, and tries for
+                # two seconds: only the "input" group may, so for everyone else that's how long it takes
+                return None
+        self.ui = (UInput if noticed else Unread)(
+            {EV_KEY: device_keys(), EV_REL: [REL_X, REL_Y, REL_HWHEEL, REL_WHEEL]}, name="G502 Hub macros")
 
     def write(self, type_, code, value):
         self.ui.write(type_, code, value)
@@ -239,12 +246,12 @@ class MacroPlayer:
         """Create the virtual device now rather than on the first press, which would come too soon
         for the desktop to have noticed it. False if it can't be: `error` says why."""
         with self._lock:
-            return self._device() is not None
+            return self._device(noticed=False) is not None
 
-    def _device(self):
+    def _device(self, noticed=True):
         if self._backend is None:
             try:
-                self._backend = _UInputBackend()
+                self._backend = _UInputBackend(noticed)
                 self.state = "ready"
             except Exception as e:  # no evdev, or /dev/uinput not writable
                 self.state = "error"

@@ -546,7 +546,7 @@ class Rig:
         self.uinput, self.messages = Uinput(), []
         self.pipes = []
         monkeypatch.setattr(state_module, "G502", self._open)
-        monkeypatch.setattr(macroplayer, "_UInputBackend", lambda: self.uinput)
+        monkeypatch.setattr(macroplayer, "_UInputBackend", lambda noticed: self.uinput)
         real = spy.ButtonSpy
 
         def pipe_spy(path, index, device_index, **kw):
@@ -1329,7 +1329,7 @@ def test_after_a_crash_the_app_starts_clean(app, monkeypatch):
 
 
 def test_refused_without_a_virtual_keyboard(rig, monkeypatch):
-    def denied():
+    def denied(noticed):
         raise PermissionError(13, "Permission denied")
     monkeypatch.setattr(macroplayer, "_UInputBackend", denied)
     slot = rig.state.active_slot
