@@ -16,6 +16,7 @@ from pathlib import Path
 
 KWIN_SCRIPT = Path(__file__).with_name("kwin") / "activewindow.js"
 KWIN_PLUGIN = "g502hub-activewindow"
+KWIN_TRIES_S = (0, 1, 3)  # the waits before each try, should a KWin that just started not take scripts yet
 CONTEXT_IFACE = "io.github.g502hub.Context"
 MPRIS_PREFIX = "org.mpris.MediaPlayer2."
 STEAM_SCAN_S = 2.0
@@ -367,6 +368,7 @@ class ContextWatcher:
         self._look = threading.Event()  # another window is in front
         self._threads = []
         self._script_path = None
+        self._kwin_load = None  # the task that gives KWin the script
 
     # ------------------------------------------------------------ API
 
@@ -492,10 +494,39 @@ class ContextWatcher:
     # ---- KWin
 
     async def _start_kwin(self, bus):
+        from dbus_fast import MessageType
+
         def on_window(app, caption, pid):
             self._set_window(app.lower(), caption, int(pid) if pid.isdigit() else None)
 
+        async def load():
+            for wait in KWIN_TRIES_S:
+                await asyncio.sleep(wait)
+                try:
+                    return await self._load_kwin_script(bus)
+                except Exception as e:
+                    self._error("kwin", f"{type(e).__name__}: {e}")
+                if self.only_on_plasma:  # nobody to ask again; on_message hears it if a KWin starts later
+                    return
+
+        def on_message(msg):
+            if (msg.message_type == MessageType.SIGNAL and msg.member == "NameOwnerChanged"
+                    and msg.interface == "org.freedesktop.DBus" and msg.body[0] == "org.kde.KWin"):
+                # KWin crashed, came back or was replaced. The new one doesn't have the script, and until it does
+                # nobody says which window is in front: a rule for an app must not go on meanwhile.
+                self._set_window("", "", None)
+                self._kwin_load.cancel()
+                if msg.body[2]:
+                    self._kwin_load = asyncio.ensure_future(load())
+
         bus.export("/Context", _context_interface(on_window))
+        await self._call(bus, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "AddMatch", "s",
+                         ["type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',"
+                          "member='NameOwnerChanged',arg0='org.kde.KWin'"])
+        self._kwin_load = asyncio.ensure_future(load())
+        bus.add_message_handler(on_message)
+
+    async def _load_kwin_script(self, bus):
         runtime = Path(os.environ.get("XDG_RUNTIME_DIR") or "/tmp")
         self._script_path = runtime / f"g502hub-activewindow-{os.getpid()}.js"
         self._script_path.write_text(kwin_script_source(bus.unique_name))
@@ -510,6 +541,8 @@ class ContextWatcher:
         self._error("kwin", None)
 
     async def _stop_kwin(self, bus):
+        if self._kwin_load is not None:
+            self._kwin_load.cancel()
         try:
             await self._call(bus, "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting",
                              "unloadScript", "s", [KWIN_PLUGIN])
