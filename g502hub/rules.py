@@ -45,6 +45,12 @@ class Rule:
     profile: str | None = None  # or the id of a profile on the computer (computer.py)
     enabled: bool = True
     id: str = field(default_factory=lambda: new_id())
+    # app: other names the same program's window can have (its launcher's id on Wayland, another
+    # under X11; apps.py). A version without this field reads the rule and matches `value` alone.
+    also: list[str] = field(default_factory=list)
+
+    def __post_init__(self):
+        self.also = other_names(self.also)
 
     def matches(self, ctx):
         if not self.enabled or not self.value:
@@ -53,12 +59,17 @@ class Rule:
         if self.trigger == "game":
             return ctx.game is not None and (want == ANY_GAME or want == str(ctx.game.appid))
         if self.trigger == "app":
-            return ctx.app.lower() == want
+            app = ctx.app.lower()
+            return app == want or app in self.names()
         if self.trigger == "title":
             return want in ctx.title.lower()
         if self.trigger == "media":
             return any(m.status == "Playing" and want in media_text(m) for m in ctx.media)
         return False
+
+    def names(self):
+        """The window classes an app rule matches, lower case: its value, then its other names."""
+        return [n.lower() for n in other_names([self.value]) + other_names(self.also)]
 
     def describe_trigger(self, game_names=None):
         if self.trigger == "game":
@@ -85,7 +96,7 @@ class Rule:
         return ", ".join(parts) or "nothing yet"
 
     def to_dict(self):
-        return asdict(self)
+        return {**asdict(self), "also": other_names(self.also)}
 
     @staticmethod
     def from_dict(d):
@@ -102,6 +113,13 @@ class Rule:
 
 def new_id():
     return uuid.uuid4().hex[:8]
+
+
+def other_names(also):
+    """A rule's other names as a plain list of texts, whatever a settings file or a caller gave."""
+    if not isinstance(also, (list, tuple)):
+        return []
+    return [n.strip() for n in also if isinstance(n, str) and n.strip()]
 
 
 def media_text(m):

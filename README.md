@@ -408,6 +408,7 @@ g502hub/                  everything that works without a window
   buttons.py              the G502's buttons, in the same order for every model
   keys.py, keylabels.py   key names, and how your keyboard layout prints them
   rules.py                Games & apps rules
+  apps.py                 the installed programs, and what their windows are called (for app rules)
   context.py              what's happening: active window (KWin), media (MPRIS), Steam games
   lightfx.py              color maths for the live effects
   lightsync_bridge.py     installs the bridge into Proton prefixes

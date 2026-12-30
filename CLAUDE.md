@@ -198,6 +198,7 @@ g502hub/sharing.py       .g502profile files; settings.py: ~/.config/g502-hub/set
 g502hub/computer.py      profiles kept on the computer: the Store (~/.config/g502-hub/profiles), button_mapping, Plan
 g502hub/hostmode.py      host mode for them: enter, leave, Guard; hostguard.py: the process that undoes it after a crash
 g502hub/rules.py         Games & apps rules; context.py: what's in front (KWin, MPRIS, Steam)
+g502hub/apps.py          the installed programs (.desktop files) and the window classes to expect of each, for app rules
 g502hub/keys.py          HID usages ↔ names ↔ evdev; keylabels.py: layout-aware key labels
 g502hub/lightfx.py       live effect color maths; lightsync_bridge.py: the DLL into Proton prefixes
 g502hub/scripts.py       the Lua scripts, one per slot, and importing them; lua_keys.py: G HUB's key names
