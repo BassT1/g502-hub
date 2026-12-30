@@ -694,3 +694,98 @@ def test_every_model_has_what_the_app_needs(model):
     site = (root / "website/index.html").read_text()
     assert f">{model.name}</th>" in site, "add it to the website's mice section"
     assert len({m.name for m in device.ALL_MODELS}) == len(device.ALL_MODELS)
+
+
+# ------------------------------------------------------------ what a connection reads
+
+class WiredMemory:
+    """A mouse with this memory, at the level of its requests. `asked`: every one it got, whichever
+    connection it came through; `asked[n][0]` is the feature."""
+
+    def __init__(self, product_id, fixture, factory):
+        self.product_id = product_id
+        self.sectors = {n: b"\xff" * fixture["sector_size"] for n in range(16)}
+        self.sectors |= {int(k, 16): bytes.fromhex(v) for k, v in fixture["sectors"].items()} | factory
+        self.description, self.size = bytes.fromhex(fixture["description"]), fixture["sector_size"]
+        self.gone, self.asked = False, []
+
+    def answer(self, feature, fn, p):
+        if self.gone:
+            raise OSError(19, "No such device")
+        self.asked.append((feature, fn, p))
+        if feature == device.ONBOARD_PROFILES:
+            if fn == 5:
+                sector, offset = int.from_bytes(p[:2], "big"), int.from_bytes(p[2:4], "big")
+                return self.sectors[sector][offset:offset + 16]
+            return {0: self.description, 2: b"\1", 4: b"\0\1", 11: b"\1"}[fn]
+        return {(device.FW_VERSION, 0): b"\1", (device.FW_VERSION, 1): b"\0U1 \x69\0\0\x09",
+                (device.DEVICE_NAME, 0): b"\4", (device.DEVICE_NAME, 1): b"G502"[p[0]:] if p else b"",
+                (device.ADJUSTABLE_DPI, 1): bytes.fromhex("00 00 64 e0 32 64 00"),
+                (device.REPORT_RATE, 0): b"\x8b"}[feature, fn]
+
+    def memory(self):
+        """How often each sector was read, in whole reads."""
+        reads = [int.from_bytes(p[:2], "big") for feature, fn, p in self.asked if (feature, fn) == (0x8100, 5)]
+        assert all(reads.count(n) % 16 == 0 for n in reads)
+        return {n: reads.count(n) // 16 for n in sorted(set(reads))}
+
+
+def hero_memory():
+    return WiredMemory(0xC08B, HERO, {})
+
+
+def x_plus_memory():
+    """The user area of one X PLUS (#21) with the factory profile of another (#19), twice: it has two."""
+    plus = json.loads((Path(__file__).parent / "fixtures/onboard-c095-probe-21.json").read_text())
+    rom = onboard.Directory([onboard.DirEntry(0x0101, True), onboard.DirEntry(0x0102, True)]).encode(255)
+    return WiredMemory(0xC095, plus, {0x0100: rom, 0x0101: X_PLUS_SECTORS[0x0101], 0x0102: X_PLUS_SECTORS[0x0101]})
+
+
+@pytest.fixture
+def connect(monkeypatch, tmp_path):
+    """connect(mouse) -> the app's state once it has read this mouse, on its cable."""
+    from g502hub import settings
+    from g502hub.gui import state as state_module
+    QApplication.instance() or QApplication([])
+    monkeypatch.setattr(settings, "PATH", tmp_path / "settings.json")
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    plugged, states = [], []
+
+    class Hidpp(FakeHidpp):
+        def __init__(self, path, index=0xFF):
+            super().__init__(path, index)
+            self.features = {f: f for f in (device.FW_VERSION, device.DEVICE_NAME, device.ADJUSTABLE_DPI,
+                                            device.REPORT_RATE, device.ONBOARD_PROFILES)}
+
+        def request(self, idx, fn, params=b"", **kw):
+            return plugged[-1].answer(idx, fn, bytes(params)).ljust(16, b"\0")
+    monkeypatch.setattr(device, "Hidpp", Hidpp)
+    monkeypatch.setattr(state_module, "G502", lambda: device.G502("/dev/hidraw5", plugged[-1].product_id))
+
+    def read(mouse, state=None):
+        """state: one that has been running, and gets its mouse back or another one."""
+        plugged.append(mouse)
+        mouse.asked.clear()
+        if state is None:
+            states.append(state_module.MouseState())
+        state = state or states[-1]
+        state.load()
+        state.bridge.wait_idle()
+        QApplication.processEvents()
+        assert state.connected and state.device_id == device.MODELS[mouse.product_id].device_id
+        return state
+    yield read
+    for state in states:
+        state.shutdown()
+
+
+@pytest.mark.parametrize("make", [hero_memory, x_plus_memory])
+def test_a_connection_reads_each_part_of_the_memory_once(connect, make):
+    """Over the radio one sector takes an eighth of a second, and the side buttons wait for the last."""
+    mouse = make()
+    state = connect(mouse)
+    assert mouse.memory() == {n: 1 for n in mouse.sectors}
+    assert state.directory.raw == mouse.sectors[0] and state.pages.keys() == set(range(6, 16))
+    assert [p.raw for p in state.profiles] == [mouse.sectors[n] for n in range(1, 6)]
+    assert [p.raw for p in state.factory] == [mouse.sectors[n] for n in sorted(mouse.sectors) if n > device.ROM]
+    assert all(state.pages[n] == mouse.sectors[n] for n in state.pages)

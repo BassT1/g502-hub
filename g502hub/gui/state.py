@@ -212,11 +212,12 @@ class MouseState(QObject):
             if dev.get_mode() != MODE_ONBOARD:
                 dev.set_mode(MODE_ONBOARD)
             # A mouse G HUB never set up runs its factory profiles, which can't be written (#12)
-            copied = dev.user_directory() is None
+            directory = dev.user_directory()
+            copied = directory is None
             if copied:
                 backup.save(backup.dump(dev))
                 dev.init_user_profiles()
-            directory = dev.read_directory()
+                directory = dev.read_directory()
             rom = onboard.Directory.decode(dev.read_sector(ROM))
             dpi_ranges = dev.dpi_ranges()
             return {
