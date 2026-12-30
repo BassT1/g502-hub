@@ -196,6 +196,29 @@ def test_the_slider_sets_the_engines_wait_and_keeps_it(app, monkeypatch, tmp_pat
     assert engine.grace_s == 0.0 and settings.load() == {"rule_grace_s": 0.0}
 
 
+def test_the_wheel_over_the_wait_scrolls_the_page_and_changes_nothing(app, monkeypatch, tmp_path):
+    from PySide6.QtCore import QPoint, QPointF, Qt
+    from PySide6.QtGui import QWheelEvent
+    from g502hub.gui.rules_engine import RulesEngine
+    monkeypatch.setattr(settings, "PATH", tmp_path / "settings.json")
+    settings.update(osd=False, rule_grace_s=0)  # the wait set to none, for a button that closes windows
+    engine = RulesEngine(MagicMock(connected=True, heading_key=1), MagicMock())
+    state = MagicMock(connected=True, zones=[1, 2], profiles=[MagicMock()] * 5)
+    page = GamesPage(state, MagicMock(), MagicMock(), engine)
+    slider = page.grace.slider
+    assert engine.grace_s == 0.0 and slider.value() == 0
+    before = settings.PATH.read_bytes()
+    for turn in (120, 120, 120, 15, -120):  # notches up, a touchpad's small step, a notch down
+        at = QPointF(slider.width() / 2, slider.height() / 2)
+        event = QWheelEvent(at, QPointF(slider.mapToGlobal(at.toPoint())), QPoint(), QPoint(0, turn),
+                            Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase,
+                            False)
+        QApplication.sendEvent(slider, event)
+        assert not event.isAccepted()  # left to the page, which scrolls
+        assert (slider.value(), engine.grace_s, page.grace.value_label.text()) == (0, 0.0, "0 ms")
+        assert settings.PATH.read_bytes() == before  # and nothing was saved
+
+
 def test_the_page_says_what_the_engine_does(app):
     from g502hub.gui import rules_engine
     page, _ = page_with([])

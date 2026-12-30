@@ -347,11 +347,12 @@ class GamesPage(Page):
 
     def _wait_box(self):
         """How long a rule stays on after its game, app or window has gone: the engine's wait, in tenths
-        of a second. Dragging sets it at once and saves it on release."""
+        of a second. Dragging sets it at once and saves it on release. The wheel doesn't touch it: the
+        slider is at the end of a page that scrolls, and a wait set to none must stay so."""
         box = QVBoxLayout()
         box.setSpacing(8)
         self.grace = SliderRow(self.tr("Wait before switching back"), 0, round(GRACE_MAX_S * 10),
-                               lambda tenths: labels.duration(tenths * 100))
+                               lambda tenths: labels.duration(tenths * 100), wheel=False)
         self.grace.set_value(round(self.engine.grace_s * 10))
         self.grace.moved.connect(lambda tenths: self.engine.set_grace(tenths / 10, save=False))
         self.grace.committed.connect(lambda tenths: self.engine.set_grace(tenths / 10))

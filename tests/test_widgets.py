@@ -163,3 +163,41 @@ def test_rows_are_found_by_their_search_words_too(app):
     rows.changed.connect(picked.append)
     rows.group.button(1).click()
     assert picked == ["b"] and rows.value() == "b"
+
+
+def wheel(widget, notches=1):
+    """Turn the wheel over a widget, up for a positive number; was it taken?"""
+    from PySide6.QtCore import QPointF
+    from PySide6.QtGui import QWheelEvent
+    at = QPointF(widget.width() / 2, widget.height() / 2)
+    event = QWheelEvent(at, QPointF(widget.mapToGlobal(at.toPoint())), QPoint(), QPoint(0, 120 * notches),
+                        Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False)
+    QApplication.sendEvent(widget, event)
+    return event.isAccepted()
+
+
+def test_a_slider_can_leave_the_wheel_to_its_page(app):
+    from PySide6.QtTest import QTest
+    from g502hub.gui.widgets import SliderRow
+    moved, saved = [], []
+    row = SliderRow("Wait", 0, 30, wheel=False)
+    row.moved.connect(moved.append)
+    row.committed.connect(saved.append)
+    row.set_value(0)
+    assert not wheel(row.slider, 1) and not wheel(row.slider, 3)  # not taken: the page behind it scrolls
+    row.set_value(10)
+    assert not wheel(row.slider, -1)
+    assert row.slider.value() == 10 and row.value_label.text() == "10" and moved == saved == []
+    row.show()
+    row.activateWindow()
+    row.slider.setFocus()  # as after a click on it: the wheel still isn't its
+    app.processEvents()
+    assert row.slider.hasFocus()
+    assert not wheel(row.slider, 1) and row.slider.value() == 10 and saved == []
+    QTest.keyClick(row.slider, Qt.Key.Key_Right)  # the keyboard still steps and saves
+    assert row.slider.value() == 11 and saved == [11]
+    row.close()
+    usual = SliderRow("Brightness", 0, 100)  # any other slider takes it, as before
+    usual.committed.connect(saved.append)
+    usual.set_value(50)
+    assert wheel(usual.slider, 1) and usual.slider.value() > 50 and saved == [11, usual.slider.value()]

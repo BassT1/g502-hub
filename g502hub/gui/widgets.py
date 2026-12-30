@@ -275,13 +275,22 @@ class ChoiceList(QWidget):
                 self.group.setExclusive(True)
 
 
+class _PageWheelSlider(QSlider):
+    """A slider the wheel never moves: turning it over this one scrolls the page it is on."""
+
+    def wheelEvent(self, e):
+        e.ignore()
+
+
 class SliderRow(QWidget):
-    """Label, value text and a slider. `moved` fires while dragging, `committed` on release."""
+    """Label, value text and a slider. `moved` fires while dragging, `committed` on release.
+    wheel=False leaves the mouse wheel to the page: for a value that mustn't change while scrolling
+    past it (the wheel is saved like a key press, notch by notch)."""
 
     moved = Signal(int)
     committed = Signal(int)
 
-    def __init__(self, label, lo, hi, fmt="{}", step=1, parent=None):
+    def __init__(self, label, lo, hi, fmt="{}", step=1, parent=None, wheel=True):
         super().__init__(parent)
         self.fmt = fmt if callable(fmt) else fmt.format  # "{} %" or a function of the value
         col = QVBoxLayout(self)
@@ -294,7 +303,7 @@ class SliderRow(QWidget):
         self.value_label.setObjectName("SliderValue")
         top.addWidget(self.value_label)
         col.addLayout(top)
-        self.slider = QSlider(Qt.Orientation.Horizontal)
+        self.slider = (QSlider if wheel else _PageWheelSlider)(Qt.Orientation.Horizontal)
         self.slider.setRange(lo, hi)
         self.slider.setSingleStep(step)
         self.slider.setPageStep(step * 10)
