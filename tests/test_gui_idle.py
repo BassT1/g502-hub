@@ -1,6 +1,7 @@
 """Background work must sleep without losing input or visible animations."""
 
 import os
+import select
 import threading
 import time
 from types import SimpleNamespace
@@ -170,6 +171,60 @@ def test_toggles_latch_on_press_and_persist(app, monkeypatch):
     assert calls[-1] == ("unlatch", (1, 0, 6))
     assert engine.toggles == {} and saved["app_toggles"] == {}
     assert engine.spy is None  # nothing left for the app to watch
+
+
+def test_the_spy_sleeps_until_the_mouse_says_something(monkeypatch):
+    """It runs all day while a computer profile is on: nothing wakes it but a report, or stop()."""
+    waits, pipes = [], []
+    monkeypatch.setattr(spy, "select", SimpleNamespace(
+        select=lambda *args: waits.append(args) or select.select(*args)))
+    real_pipe = os.pipe
+    r, w = real_pipe()
+    monkeypatch.setattr(os, "pipe", lambda: pipes.append(real_pipe()) or pipes[-1])
+    seen = threading.Event()
+    reader = spy.ButtonSpy(None, 9, fd=r, on_change=seen.set)
+    try:
+        for n, mask in enumerate((1, 0), 1):  # and it can be started again
+            seen.clear()
+            reader.start()
+            os.write(w, bytes([0x10, 0xFF, 9, 0, 0, mask, 0]))
+            assert seen.wait(2) and reader.changes() == [(1 - mask, mask)]
+            time.sleep(0.25)
+            assert len(waits) <= 2 * n  # for that report, and for the next
+            assert all(len(args) == 3 for args in waits)  # with no timeout
+            began = time.monotonic()
+            reader.stop()
+            assert time.monotonic() - began < 0.9 and reader.state == "idle"
+            assert "button spy" not in [t.name for t in threading.enumerate()]
+            assert len(pipes) == n
+            for fd in pipes[-1]:
+                with pytest.raises(OSError):
+                    os.fstat(fd)
+        reader.stop()  # once more does nothing
+    finally:
+        reader.stop()
+        os.close(r)
+        os.close(w)
+
+
+def test_a_spy_whose_mouse_went_away_says_so_and_leaves_nothing_open(monkeypatch):
+    pipes = []
+    real_pipe = os.pipe
+    r, w = real_pipe()
+    monkeypatch.setattr(os, "pipe", lambda: pipes.append(real_pipe()) or pipes[-1])
+    gone = threading.Event()
+    reader = spy.ButtonSpy(None, 9, fd=r, on_change=gone.set)
+    reader.start()
+    try:
+        os.close(w)
+        assert gone.wait(2) and reader.state == "error" and "went away" in reader.error
+    finally:
+        reader.stop()
+        os.close(r)
+    assert reader.state == "error"  # still
+    for fd in pipes[0]:
+        with pytest.raises(OSError):
+            os.fstat(fd)
 
 
 def test_spy_notifies_only_on_changes():

@@ -45,7 +45,7 @@ class ButtonSpy:
         self._changes = deque(maxlen=256)
         self._lock = threading.Lock()
         self._stop = threading.Event()
-        self._thread = None
+        self._thread = self._wake = None
         # Called on the reader thread after changes have been queued. GUI users
         # should emit a queued signal here rather than touch widgets directly.
         # Also called if reading fails: `state` is "error" then.
@@ -60,19 +60,21 @@ class ButtonSpy:
         try:
             if self._fd is None:
                 self._fd = os.open(self.path, os.O_RDONLY | os.O_NONBLOCK)
+            wake, self._wake = os.pipe()
         except OSError as e:
             self.state, self.error = "error", f"can't open {self.path}: {e}"
             return
         self._stop.clear()
         self.state = "running"
-        self._thread = threading.Thread(target=self._read, daemon=True, name="button spy")
+        self._thread = threading.Thread(target=self._run, args=(wake,), daemon=True, name="button spy")
         self._thread.start()
 
     def stop(self):
         self._stop.set()
         if self._thread is not None:
+            os.close(self._wake)  # the reader thread sleeps until something is said: this wakes it
             self._thread.join(1.0)
-            self._thread = None
+            self._thread = self._wake = None
         if self._own_fd and self._fd is not None:
             os.close(self._fd)
             self._fd = None
@@ -91,13 +93,21 @@ class ButtonSpy:
             self._changes.clear()
         return out
 
-    def _read(self):
+    def _run(self, wake):
+        try:
+            self._read(wake)
+        finally:
+            os.close(wake)
+
+    def _read(self, wake):
+        """Until stop() closes the other end of `wake`. No timeout: this runs all day in the tray, where looking
+        at a flag now and then would wake the processor each time."""
         rest = b""
         while not self._stop.is_set():
             try:
-                ready, _, _ = select.select([self._fd], [], [], 0.1)
-                if not ready:
-                    continue
+                ready, _, _ = select.select([self._fd, wake], [], [])
+                if wake in ready:
+                    return
                 data = os.read(self._fd, 64)
             except BlockingIOError:
                 continue
