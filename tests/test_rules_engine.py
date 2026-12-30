@@ -62,15 +62,11 @@ def test_the_rule_ends_once_the_gap_lasts(engine):
     engine.state.activate.assert_called_with(1, remember=False)  # back to the profile from before
 
 
-def test_a_game_or_window_rule_ends_sooner(engine):
+def test_a_game_or_window_rule_ends_at_once(engine):
     engine.rules = [Rule("Edit", "app", "kate", slot=3)]
     tick(engine, context.Context(app="kate", title="", pid=None, game=None, media=()))
     engine.state.heading_key = 3
-    for _ in range(3):  # a notification has the focus for 0.6 s
-        tick(engine, IDLE)
-    assert engine.active.name == "Edit"
-    for _ in range(3):  # 1.2 s: it's over
-        tick(engine, IDLE)
+    tick(engine, IDLE)  # fork: no grace, the next window never gets this profile's buttons
     assert engine.active is None
     engine.state.activate.assert_called_with(1, remember=False)
 

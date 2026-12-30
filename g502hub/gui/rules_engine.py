@@ -8,10 +8,12 @@ from .. import rules, settings
 from ..rules import Rule
 
 TICK_MS = 300
-# How long a rule stays on after what it matched goes away. A notification taking the focus for a
-# moment then doesn't flip the lights (and the profile) back to the usual ones and back again, nor
-# does a song changing or a pause between tracks, which take longer.
-GRACE_S = 1.0
+# How long a rule stays on after what it matched goes away. Upstream gives games and apps 1 second,
+# so that a notification taking the focus for a moment doesn't switch the profile there and back.
+# This fork gives them none, so that a second press of a close button (Alt+F4, Ctrl+W) doesn't hit
+# the next window: the last app's profile is gone by the next tick. A song changing or a pause
+# between tracks still gets its 3 seconds.
+GRACE_S = 0.0
 MEDIA_GRACE_S = 3.0
 
 
