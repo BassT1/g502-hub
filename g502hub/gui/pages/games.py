@@ -264,6 +264,9 @@ class GamesPage(Page):
         # was typed in: they came with a chosen program, and the rule then looks for what was typed
         self._also_for = None
         self._origin = (None, None, None)  # what the picker put in the rule: (apps kind, value, name)
+        # The window classes KWin named for a click while this rule is open, lower case. KWin's
+        # crosshair takes the click, so the window doesn't come to the front and the engine never sees it
+        self._clicked = set()
         self._default_names = set()  # names the rule has that the user didn't choose
         self._problem = False  # the line under the value says why the rule can't be saved yet
         self._apps = None  # every installed program (apps.scan), read when the picker opens
@@ -582,7 +585,7 @@ class GamesPage(Page):
         r = self.editing
         self._asking += 1  # a window clicked for the rule that was open before isn't for this one
         self._also_for = r.value.strip().lower() if r.trigger == "app" else None
-        self._origin, self._problem = (None, None, None), False
+        self._origin, self._problem, self._clicked = (None, None, None), False, set()
         # A name that is only the app's window class, or "New rule", gives way to a chosen program's
         self._default_names = {"", self.tr("New rule"), self.tr("Rule")}
         if r.trigger == "app":
@@ -678,7 +681,8 @@ class GamesPage(Page):
             self.also_hint.setToolTip(", ".join(others) if any(n != short(n) for n in others) else "")
 
     def _check_text(self):
-        """For an app: is a window by the rule's names in front, or was one since the app started?"""
+        """For an app: is a window by the rule's names in front, was one since the app started, or
+        was one clicked for this rule? Before that, whether the name is one program's at all."""
         names = self._names()
         if not names:
             return self.tr("Choose a program, or type its window class.")
@@ -696,6 +700,8 @@ class GamesPage(Page):
             return self.tr("{name} is in front right now. The rule matches.").format(name=name)
         if any(n in e.seen_session for n in names) or any(app.lower() in names for app in e.seen_apps):
             return self.tr("{name} has been in front since G502 Hub started. The rule matches.").format(name=name)
+        if any(n in self._clicked for n in names):
+            return self.tr("You clicked a window of {name}. The rule matches.").format(name=name)
         if kind == apps.GUESS:
             return self.tr("This is a guess from the file name. Open the program once and come back; if it "
                            "still isn't seen, pick it from “Recently seen…”.")
@@ -1031,6 +1037,7 @@ class GamesPage(Page):
             self._say(self.tr("That window doesn't say which program it belongs to, so a rule can't look "
                               "for it."))
         else:
+            self._clicked.add(window_class)  # a window by that name is there: the line under it says so
             self._take(self._found_by_class(window_class))
 
     # ------------------------------------------------------------ page

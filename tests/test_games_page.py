@@ -271,6 +271,7 @@ CANT_TELL = ("G502 Hub can't tell from this file what its window is called. Open
              "from “Recently in front”.")
 ALSO = "Also matches windows called {names}."
 SHARED = "Other programs' windows are called {name} too. The rule is on for all of them."
+CLICKED = "You clicked a window of {name}. The rule matches."
 
 
 def window(name):
@@ -742,6 +743,40 @@ def test_a_program_is_chosen_by_clicking_its_window(app, monkeypatch, nothing_re
     asked[2]({"resourceClass": "steam_app_570"}, None)  # a game's window, clicked: that window, as asked
     assert (page.trigger.value(), page.name.text(), page.value.text(), page.editing.also) == (
         "app", "Dota 2", "steam_app_570", [])
+
+
+def test_a_window_that_was_clicked_needs_no_more_proof(app, monkeypatch, nothing_real):
+    asked = nothing_real
+    page, engine = picker(monkeypatch, ctx=window("g502-hub"))  # G502 Hub just started: it saw nothing yet
+
+    def click(window_class):
+        page.choose_btn.click() if page.pages.currentIndex() == 1 else None
+        page.click_btn.click()
+        asked[-1]({"resourceClass": window_class, "caption": "Untitled", "pid": 4242}, None)
+        return page.value_hint.text()
+
+    # KWin's crosshair doesn't bring the window to the front, so the app never saw it there: the click is the proof
+    assert click("org.kde.kate") == CLICKED.format(name="Kate")
+    assert (page.value.text(), page.editing.also) == ("org.kde.kate", ["kate"])
+    page._engine_changed()  # and stays it at the next look
+    assert page.value_hint.text() == CLICKED.format(name="Kate")
+    engine.seen_session = {"org.kde.kate"}  # seen in front since: that says more
+    page._engine_changed()
+    assert page.value_hint.text() == SEEN.format(name="Kate")
+    engine.seen_session = set()
+    page.value.setText("mpv")  # another name was never clicked
+    assert page.value_hint.text() == NOT_SEEN.format(name="mpv")
+    assert click("Some-Game.x86_64") == CLICKED.format(name="some-game.x86_64")  # a window no launcher knows
+    assert click("python3") == SHARED.format(name="python3")  # clicked, but not this program's alone
+    page.choose_btn.click()
+    row(page.installed_list, "Discord").click()  # chosen from the list after all: nobody clicked its window
+    assert page.value_hint.text() == NOT_SEEN.format(name="Discord")
+    page.choose_btn.click()
+    row(page.installed_list, "Kate").click()  # Kate's was: by either of its names
+    assert page.value_hint.text() == CLICKED.format(name="Kate")
+    assert "org.kde.kate" not in engine.seen_session and "org.kde.kate" not in engine.seen_apps  # the page's own note
+    page.edit(Rule("Other", "app", "org.kde.kate"), new=True)  # for the rule that was open, not for the next
+    assert page.value_hint.text() == NOT_SEEN.format(name="Kate")
 
 
 def test_a_click_that_gives_no_program_stores_nothing(app, monkeypatch, nothing_real):
