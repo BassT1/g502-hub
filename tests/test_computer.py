@@ -1040,6 +1040,62 @@ def test_another_program_is_told_off_only_so_often(rig):
     assert rig.messages[-1][0] == "error" and "Piper" in rig.messages[-1][1]
 
 
+def fight(rig):
+    """Another program takes the mouse out of host mode until the app gives up; how many times it took."""
+    for n in range(1, 10):
+        rig.dev.mode = MODE_ONBOARD
+        rig.state._poll()
+        rig.settle()
+        if rig.dev.mode == MODE_ONBOARD:
+            return n
+
+
+def test_a_profile_given_up_comes_back_with_the_mouse(rig):
+    """It was turned off because of another program, not by the user: it stays the one they chose."""
+    s, dev = rig.state, rig.dev
+    key = rig.add(buttons={G4: Key(0, A)})
+    rig.turn_on(key)
+    assert fight(rig) == state_module.TAKE_BACK_TIMES + 1
+    assert s.computer_id is None and settings.load()["computer_profile"] == key
+    dev.log.clear()
+    for _ in range(5):  # but as long as the mouse stays there, it's left to the other program
+        s._poll()
+        rig.settle()
+    assert s.computer_id is None and dev.log == []
+    dev.gone = True
+    s._poll()
+    rig.settle()
+    back_again(rig)
+    assert s.computer_id == key and dev.mode == MODE_HOST
+    rig.tap(G4)
+    assert rig.uinput.keys == [(KEY_A, 1), (KEY_A, 0)]
+    assert fight(rig) == state_module.TAKE_BACK_TIMES + 1  # still running: no longer a fight than the first
+    rig.stop()
+    rig.uinput = Uinput()
+    rig.start()
+    assert rig.state.computer_id == key
+
+
+@pytest.mark.parametrize("then", ["a slot", "another", "a rule's was given up"])
+def test_what_was_chosen_since_counts_more_than_a_profile_given_up(rig, then):
+    s, dev = rig.state, rig.dev
+    one, two = rig.add("One"), rig.add("Two")
+    rig.turn_on(one)
+    if then == "a rule's was given up":
+        s.activate(two, remember=False)
+        rig.settle()
+    fight(rig)
+    if then == "a slot":
+        rig.turn_on(3)
+    elif then == "another":
+        rig.turn_on(two)
+    dev.gone = True
+    s._poll()
+    rig.settle()
+    back_again(rig)
+    assert s.active_key == {"a slot": 3, "another": two, "a rule's was given up": one}[then]
+
+
 def test_unplugging_and_back(rig):
     s, dev = rig.state, rig.dev
     key = rig.add(buttons={G4: Key(0, A)})

@@ -16,7 +16,7 @@ WIRELESS_POLL_MS = 1000  # each poll is two requests over the radio
 RECONNECT_MS = 2000
 BATTERY_MS = 60_000
 # Another program may put the mouse back on its own profiles. The app takes it back, but gives up
-# after this many times in this long rather than fight over it.
+# after this many times in this long rather than fight over it, until the mouse has been away.
 TAKE_BACK_TIMES, TAKE_BACK_S = 3, 30.0
 
 
@@ -366,7 +366,8 @@ class MouseState(QObject):
             return
         if self._too_often():
             self.leave_computer(self.tr("Another program keeps taking the mouse back, so the profile was turned off. "
-                                        "Close Piper, Solaar or anything else that sets up the mouse."))
+                                        "Close Piper, Solaar or anything else that sets up the mouse."), forget=False)
+            self._resumed = False  # still the user's choice: tried again when the mouse comes back or the app starts
             return
         self._set_up_host(replace(host, leds=self._host_leds()), self._plan)
 
@@ -711,11 +712,13 @@ class MouseState(QObject):
         self._set_connected(False)
         self.load()
 
-    def leave_computer(self, why=None):
-        """Turn the computer profile off, back to the profile the mouse was on. why: an error to show."""
+    def leave_computer(self, why=None, forget=True):
+        """Turn the computer profile off, back to the profile the mouse was on. why: an error to show.
+        forget=False: it stays the one to come back to."""
         if self._host is None:
             return
-        self._remember_computer(None)
+        if forget:
+            self._remember_computer(None)
         self._host = None
         self._new_switch(None)
 
