@@ -1064,6 +1064,70 @@ def back_again(rig, mouse=None):
     rig.settle()
 
 
+@pytest.mark.parametrize("sniper", [False, True])
+def test_the_dpi_level_survives_a_sleep(rig, sniper):
+    """The profile comes back on the level it was on, without a "1600 DPI" popup at every wake."""
+    s, dev = rig.state, rig.dev
+    key = rig.add(buttons={G4: special("dpi-up"), G5: special("dpi-shift")})
+    rig.turn_on(key)
+    rig.tap(G4)
+    if sniper:
+        rig.button(G5, True)  # held while the mouse goes, and let go before it's back
+    assert (s.dpi_index, dev.dpi, s.sniping) == ((0, 800, True) if sniper else (2, 3200, False))
+    seen = []
+    s.activeChanged.connect(lambda: seen.append((s.active_key, s.dpi_index)))
+    dev.gone = True
+    s._poll()
+    rig.settle()
+    rig.mask = 0
+    dev.dpi, dev.dpi_index = None, 1  # its RAM is empty
+    back_again(rig)
+    assert (s.active_key, s.dpi_index, dev.dpi, s.sniping) == (key, 2, 3200, False)
+    assert seen == [(key, 2)]
+    rig.tap(G5)
+    assert (s.dpi_index, dev.dpi) == (2, 3200)
+
+
+@pytest.mark.parametrize("now", ["deleted", "without that level", "on a slot", "switching", "started again"])
+def test_a_dpi_level_from_before_isnt_carried_anywhere_else(rig, now):
+    s, dev = rig.state, rig.dev
+    one, two = rig.add("One"), rig.add("Two", {G4: MouseButton(8)})
+    rig.turn_on(one)
+    s.dpi_button("up")
+    rig.settle()
+    assert dev.dpi == 3200
+    if now == "switching":  # to another one while the mouse goes
+        dev.fail["mapping"] = OSError(19, "No such device")
+        s.activate(two)
+        rig.settle()
+        dev.fail.clear()
+        assert not s.connected
+    elif now == "started again":
+        rig.stop()
+        rig.uinput = Uinput()
+        rig.start()
+        assert s is not rig.state
+        s = rig.state
+    else:
+        if now == "on a slot":
+            rig.turn_on(2)
+        dev.gone = True
+        s._poll()
+        rig.settle()
+    if now == "without that level":
+        s.edit(lambda p: p.dpi.__setitem__(2, 0), slot=one)
+    if now == "deleted":
+        s.remove_computer_profile(one)
+        back_again(rig)
+        assert (s.active_key, s.dpi_index) == (1, 0)
+        rig.turn_on(two)
+    elif now != "started again":
+        back_again(rig)
+    wanted = {"deleted": (two, 1), "without that level": (one, 1), "on a slot": (2, 0),
+              "switching": (two, 1), "started again": (one, 1)}[now]
+    assert (s.active_key, s.dpi_index) == wanted
+
+
 def test_the_profile_comes_back_when_the_button_spy_misses_the_mouse_first(rig):
     """Over the radio the poll is slower than the spy: that isn't "can't watch the buttons"."""
     key = rig.add(buttons={G4: Key(0, A)})

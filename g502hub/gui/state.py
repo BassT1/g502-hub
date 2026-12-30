@@ -260,12 +260,15 @@ class MouseState(QObject):
                 self.status.emit("info", self.tr("No supported G502 found (is it plugged in?)")
                                  if isinstance(error, DeviceNotFound) else self.tr("Mouse disconnected"))
             return
+        # Where a computer profile's DPI buttons had left it: the mouse was on its own profile to be read
+        level = self._before_sniping if self.sniping else self.dpi_index
         for key in ("name", "model", "device_id", "firmware", "info", "zones", "dpi_range", "dpi_ranges",
                     "intervals", "directory", "profiles", "factory", "dpi_index", "pages", "positions",
                     "photo", "wireless", "connection", "battery", "host_buttons"):
             setattr(self, key, data[key])
         self.active_slot = self.slot_of(data["active"])
-        resume, self.computer_id = self.active_key_wanted(), None  # the mouse is on its own profile now
+        resume, was = self.active_key_wanted(), self.computer_id
+        self.computer_id = None  # the mouse is on its own profile now
         self._heading = None
         self.empty = {n for n, p in enumerate(self.profiles, 1) if not onboard.crc_ok(p.raw)}
         self.set_poll_ms(POLL_MS)
@@ -280,7 +283,7 @@ class MouseState(QObject):
         self.status.emit("ok", self.tr("Copied the factory profiles to the mouse's memory, so they can be edited")
                          if data["copied"] else self.tr("Ready"))
         if resume is not None and self.computer_profile(resume) is not None:
-            self.activate(resume, remember=False)
+            self._activate_computer(resume, remember=False, level=level if resume == was else None)
 
     def active_key_wanted(self):
         """The computer profile to go back to after a (re)connection, or None: the one that was on,
@@ -608,7 +611,8 @@ class MouseState(QObject):
 
     # ------------------------------------------------------------ computer profiles
 
-    def _activate_computer(self, key, remember):
+    def _activate_computer(self, key, remember, level=None):
+        """level: the DPI level to start on, for a profile that comes back; without, its default one."""
         item = self.computer_profile(key)
         if item is None or not self.connected or self._closing:
             return
@@ -623,7 +627,7 @@ class MouseState(QObject):
         if remember:
             self._remember_computer(key)
         self.sniping = False
-        index, before, switch = self._level(item.profile), self._host, self._new_switch(key)
+        index, before, switch = self._level(item.profile, level), self._host, self._new_switch(key)
 
         def done():
             if switch != self._switch:
