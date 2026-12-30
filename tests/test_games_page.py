@@ -225,6 +225,8 @@ def test_the_page_says_what_the_engine_does(app):
     assert "three times a second" in page.grace.toolTip() and "0.3 s" in page.grace.toolTip()
     assert rules_engine.TICK_MS == 300
     assert "Media rules always wait 3 seconds" in page.grace_hint.text() and rules_engine.MEDIA_GRACE_S == 3.0
+    # it is the rule going off that waits, never the rule coming on; and no word that could be read as the popup
+    assert "comes on without waiting" in page.grace_hint.text() and "notification" not in page.grace_hint.text()
 
 
 def test_a_long_name_for_the_wait_doesnt_widen_the_panel(app):
@@ -233,8 +235,8 @@ def test_a_long_name_for_the_wait_doesnt_widen_the_panel(app):
     from g502hub.gui import theme
     from g502hub.gui.app import PANEL_WIDTH
     long = {("GamesPage", "Wait before switching back"): "Задержка перед возвратом к прежнему профилю",
-            ("GamesPage", "How long a game"): "Wartezeit, Benachrichtigung, Zurückschalten, Medienregeln. " * 6,
-            ("GamesPage", "G502 Hub looks at"): "Etwa dreimal pro Sekunde, deshalb bis zu 0,3 s länger. " * 3,
+            ("GamesPage", "How long a rule"): "Wartezeit, Benachrichtigung, Zurückschalten, Medienregeln. " * 6,
+            ("GamesPage", "A short wait keeps"): "Etwa dreimal pro Sekunde, deshalb bis zu 0,3 s länger. " * 3,
             ("Labels", "{seconds} s"): "{seconds} секунды"}
 
     class Long(QTranslator):  # every new text goes through tr(), under the page's name

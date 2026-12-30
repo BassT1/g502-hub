@@ -361,12 +361,13 @@ class GamesPage(Page):
         self.grace.set_value(round(self.engine.grace_s * 10))
         self.grace.moved.connect(lambda tenths: self.engine.set_grace(tenths / 10, save=False))
         self.grace.committed.connect(lambda tenths: self.engine.set_grace(tenths / 10))
-        self.grace.setToolTip(self.tr("G502 Hub looks at what's in front about three times a second, so "
-                                      "switching back can take up to 0.3 s longer."))
+        self.grace.setToolTip(self.tr("A short wait keeps a window that only shows for a moment from switching your "
+                                      "profile away and back. G502 Hub looks at what's in front about three times "
+                                      "a second, so switching back can take up to 0.3 s longer."))
         box.addWidget(self.grace)
-        self.grace_hint = muted(self.tr("How long a game, app or window rule stays on after it stops matching. A "
-                                        "short wait keeps a notification from switching your profile away and "
-                                        "back. Media rules always wait 3 seconds."), "Faint")
+        self.grace_hint = muted(self.tr("How long a rule stays on once its game has ended or its window is no "
+                                        "longer in front. A rule comes on without waiting. Media rules always "
+                                        "wait 3 seconds."), "Faint")
         box.addWidget(self.grace_hint)
         return box
 
