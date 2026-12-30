@@ -9,7 +9,7 @@ from PySide6.QtCore import QObject, QProcess, Signal
 
 import g502hub
 
-from .. import udev
+from .. import settings, udev
 
 UDEV_RULE_PATH = "/etc/udev/rules.d/70-g502-hub.rules"
 PACKAGED_RULE_PATH = "/usr/lib/udev/rules.d/70-g502-hub.rules"  # where distro packages put it
@@ -74,6 +74,13 @@ X-KDE-autostart-after=panel
 
 
 # ------------------------------------------------------------ on-screen popup
+
+def osd_wanted(kind, data=None):
+    """Whether a "dpi" or a "profile" change shows the popup: each has its own switch. One that was
+    never touched follows the single switch ("osd") that settings files had before there were two."""
+    data = settings.load() if data is None else data
+    return bool(data.get(f"osd_{kind}", data.get("osd", True)))
+
 
 def show_osd(text, icon="input-mouse"):
     """Plasma's own volume-style popup; does nothing elsewhere."""

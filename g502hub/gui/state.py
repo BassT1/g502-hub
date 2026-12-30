@@ -164,6 +164,10 @@ class MouseState(QObject):
         self._resumed = False  # whether the computer profile of last time has been looked at
         self._closing = False
         self.dpi_index = None
+        # True from when the app puts the mouse on one of its own profiles until the next poll has read
+        # it. The DPI level noted at the switch is the one that profile starts on, and the mouse isn't
+        # always asked: if that poll finds another level, it came with the switch, not from a DPI button
+        self.just_switched = False
         self._dirty = {}  # slot -> needs a firmware reload to apply
         self._dpi_target = None  # DPI index to land on after the next reload
         self._backed_up = False
@@ -398,6 +402,7 @@ class MouseState(QObject):
             self.activeChanged.emit()
             if switched:  # G9 on the mouse: its new profile's lights started at some point we missed
                 self._lights_reset()
+        self.just_switched = False  # it has been read since: from here on a new level is a DPI button's
 
     # ------------------------------------------------------------ editing
 
@@ -584,6 +589,7 @@ class MouseState(QObject):
             self._heading = None
             self.computer_id, self.active_slot, self.sniping = None, slot, False
             self.dpi_index = self.profile(slot).default_dpi_index if dpi_index is None else dpi_index
+            self.just_switched = True
             self.activeChanged.emit()
             self._lights_reset(show=host is not None)
 
@@ -593,6 +599,7 @@ class MouseState(QObject):
         """The mouse is being switched to this profile, or None for back to its own."""
         self._heading = key
         self._switch += 1
+        self.just_switched = False  # until this one is done; with a computer profile on, no poll reads the level
         self._led_pending.clear()  # those lights were for the profile being left
         return self._switch
 
@@ -712,6 +719,7 @@ class MouseState(QObject):
                 return
             self.computer_id, self.sniping = None, False
             self.active_slot, self.dpi_index = self.slot_of(result[0]), result[1]
+            self.just_switched = True
             self.activeChanged.emit()
             self._lights_reset(show=True)
             if why:
