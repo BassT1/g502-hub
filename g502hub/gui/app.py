@@ -773,16 +773,23 @@ class MainWindow(QMainWindow):
                                           "Close Piper / stop ratbagd."))
 
     def _show_osd(self):
-        """Popup on DPI or profile changes, like G HUB's."""
+        """Popup on DPI or profile changes, like G HUB's: each has its own switch in Settings. Going to
+        another profile is a profile change even when the DPI level changes with it, and so is the
+        level the mouse turns out to be on right after: neither is ever shown as a DPI change."""
         s = self.state
         now = (s.active_key, s.dpi_index)
         before, self._osd_seen = getattr(self, "_osd_seen", None), now
-        if before is None or before == now or not settings.load().get("osd", True):
+        if before is None or before == now:
+            return
+        switched = now[0] != before[0]
+        if s.just_switched and not switched:
+            return  # the switch had its popup, or isn't to have one
+        if not system.osd_wanted("profile" if switched else "dpi"):
             return
         profile = s.profile()
-        if now[0] != before[0] and s.computer_id:
+        if switched and s.computer_id:
             system.show_osd(s.name_of(s.computer_id))
-        elif now[0] != before[0]:
+        elif switched:
             name = profile.label if profile and profile.label else self.tr("Profile {slot}").format(slot=now[0])
             system.show_osd(self.tr("{name}  ·  slot {slot}").format(name=name, slot=now[0]))
         elif profile and now[1] is not None and now[1] < 5 and profile.dpi[now[1]]:

@@ -143,11 +143,18 @@ class SettingsPage(Page):
                                self.tr("The tray icon becomes a battery. Point at it to see the percentage."), self.tray_battery))
         bcol.addWidget(line())
         col.addWidget(self.battery_row)
-        self.osd = Switch()
-        self.osd.setChecked(settings.load().get("osd", True))
-        self.osd.toggled.connect(lambda on: settings.update(osd=on))
-        col.addWidget(setting(self.tr("Show DPI and profile changes on screen"),
-                              self.tr("Uses the KDE Plasma on-screen display."), self.osd))
+        saved = settings.load()
+        self.osd_dpi = Switch()
+        self.osd_dpi.setChecked(system.osd_wanted("dpi", saved))
+        self.osd_dpi.toggled.connect(lambda on: settings.update(osd_dpi=on))
+        col.addWidget(setting(self.tr("Show DPI changes on screen"),
+                              self.tr("Uses the KDE Plasma on-screen display."), self.osd_dpi))
+        col.addWidget(line())
+        self.osd_profile = Switch()
+        self.osd_profile.setChecked(system.osd_wanted("profile", saved))
+        self.osd_profile.toggled.connect(lambda on: settings.update(osd_profile=on))
+        col.addWidget(setting(self.tr("Show profile changes on screen"),
+                              self.tr("Also when a Games & apps rule switches the profile."), self.osd_profile))
         col.addWidget(line())
         to_about = LinkButton(self.tr("Updates in About") + "  ›")
         to_about.clicked.connect(lambda: self.open_about and self.open_about())
