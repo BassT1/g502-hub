@@ -12,6 +12,7 @@ from ... import context, rules
 from ...rules import LIGHTING, TRIGGERS, Rule
 from .. import labels, theme
 from ..chrome import Menu
+from ..rules_engine import GRACE_MAX_S
 from ..widgets import ColorPicker, Dropdown, SliderRow, Switch, Switcher, heading, muted
 from . import Page
 
@@ -273,7 +274,27 @@ class GamesPage(Page):
         self.rule_list.setSpacing(8)
         rules_box.addLayout(self.rule_list)
         col.addLayout(rules_box)
+        col.addLayout(self._wait_box())
         return w
+
+    def _wait_box(self):
+        """How long a rule stays on after its game, app or window has gone: the engine's wait, in tenths
+        of a second. Dragging sets it at once and saves it on release."""
+        box = QVBoxLayout()
+        box.setSpacing(8)
+        self.grace = SliderRow(self.tr("Wait before switching back"), 0, round(GRACE_MAX_S * 10),
+                               lambda tenths: labels.duration(tenths * 100))
+        self.grace.set_value(round(self.engine.grace_s * 10))
+        self.grace.moved.connect(lambda tenths: self.engine.set_grace(tenths / 10, save=False))
+        self.grace.committed.connect(lambda tenths: self.engine.set_grace(tenths / 10))
+        self.grace.setToolTip(self.tr("G502 Hub looks at what's in front about three times a second, so "
+                                      "switching back can take up to 0.3 s longer."))
+        box.addWidget(self.grace)
+        self.grace_hint = muted(self.tr("How long a game, app or window rule stays on after it stops matching. A "
+                                        "short wait keeps a notification from switching your profile away and "
+                                        "back. Media rules always wait 3 seconds."), "Faint")
+        box.addWidget(self.grace_hint)
+        return box
 
     def _game_names(self):
         names = {str(appid): name for appid, name in context.installed_games()}

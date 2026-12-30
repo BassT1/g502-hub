@@ -2,19 +2,30 @@
 
 import time
 
-from PySide6.QtCore import QObject, QTimer, Signal
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
 
 from .. import rules, settings
 from ..rules import Rule
 
 TICK_MS = 300
-# How long a rule stays on after what it matched goes away. Upstream gives games and apps 1 second,
-# so that a notification taking the focus for a moment doesn't switch the profile there and back.
-# This fork gives them none, so that a second press of a close button (Alt+F4, Ctrl+W) doesn't hit
-# the next window: the last app's profile is gone by the next tick. A song changing or a pause
-# between tracks still gets its 3 seconds.
-GRACE_S = 0.0
+# How long a rule stays on after what it matched goes away. A notification taking the focus for a
+# moment then doesn't flip the lights (and the profile) back to the usual ones and back again, nor
+# does a song changing or a pause between tracks, which take longer.
+# For games, apps and windows the wait is the user's (the slider on the Games & apps page, saved as
+# "rule_grace_s"): with a button that closes windows (Alt+F4) on an app's profile, a second press
+# during the wait would close the next window, so it can go down to none. GRACE_S is what it is
+# until they choose.
+GRACE_S = 1.0
+GRACE_MAX_S = 3.0
 MEDIA_GRACE_S = 3.0
+
+
+def grace_from(value):
+    """The wait a settings file or the slider asks for, in seconds: from 0 to GRACE_MAX_S, and the
+    usual one for anything that isn't a number."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value:  # true, "1", NaN
+        return GRACE_S
+    return float(min(max(value, 0), GRACE_MAX_S))
 
 
 class RulesEngine(QObject):
@@ -24,7 +35,10 @@ class RulesEngine(QObject):
         super().__init__()
         self.state = state
         self.live = live
-        self.rules = rules.load(settings.load().get("rules"))
+        saved = settings.load()
+        self.rules = rules.load(saved.get("rules"))
+        # Read once: from then on the page sets it (set_grace), so no tick reads the file
+        self.grace_s = grace_from(saved.get("rule_grace_s"))
         self.watcher = None
         self.context = None
         self.active = None       # the matching Rule
@@ -37,6 +51,10 @@ class RulesEngine(QObject):
         self._gone_since = None  # when the active rule stopped matching (it ends after its grace)
         self._timer = QTimer(self, interval=TICK_MS)
         self._timer.timeout.connect(self._tick)
+        # One more look the moment a game, app or window rule's wait is over, so that it ends then
+        # and not at the next tick, up to 300 ms later (a wait of 0.1 s would last as long as 0.3 s)
+        self._grace_timer = QTimer(self, singleShot=True, timerType=Qt.TimerType.PreciseTimer)
+        self._grace_timer.timeout.connect(self._tick)
 
     def start(self):
         try:
@@ -50,8 +68,16 @@ class RulesEngine(QObject):
 
     def stop(self):
         self._timer.stop()
+        self._grace_timer.stop()
         if self.watcher is not None:
             self.watcher.stop()
+
+    def set_grace(self, seconds, save=True):
+        """How long a game, app or window rule stays on once it no longer matches (save=False:
+        while the slider is dragged). A rule waiting right now goes by the new wait from the next tick."""
+        self.grace_s = grace_from(seconds)
+        if save:
+            settings.update(rule_grace_s=self.grace_s)
 
     # ------------------------------------------------------------ editing
 
@@ -114,15 +140,23 @@ class RulesEngine(QObject):
         active = self.active
         if rule is not None or active is None:
             self._gone_since = None
+            self._grace_timer.stop()
             return rule
         still_on = any(r.id == active.id and r.enabled for r in self.rules)
         now = time.monotonic()
-        if self._gone_since is None:
+        media = active.trigger == "media"
+        grace = MEDIA_GRACE_S if media else self.grace_s
+        just_gone = self._gone_since is None
+        if just_gone:
             self._gone_since = now
-        if still_on and now - self._gone_since < (MEDIA_GRACE_S if active.trigger == "media" else GRACE_S):
+        if still_on and now - self._gone_since < grace:
+            # Only while the ticks run by themselves: a test that calls _tick by hand has its own clock
+            if just_gone and not media and self._timer.isActive():
+                self._grace_timer.start(round(grace * 1000) + 10)  # a little late rather than too early
             current = next(r for r in self.rules if r.id == active.id)
             return current  # as it is now, should it have been edited meanwhile
         self._gone_since = None
+        self._grace_timer.stop()
         return None
 
     @staticmethod

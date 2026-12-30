@@ -17,8 +17,9 @@ def app():
     return QApplication.instance() or QApplication([])
 
 
-def page_with(rules, ctx=None, active=None):
-    engine = MagicMock(seen_media=[], seen_apps=[], rules=rules, error=None, context=ctx, active=active)
+def page_with(rules, ctx=None, active=None, grace_s=1.0):
+    engine = MagicMock(seen_media=[], seen_apps=[], rules=rules, error=None, context=ctx, active=active,
+                       grace_s=grace_s)
     engine.watcher.errors, engine.watcher.only_on_plasma, engine.watcher.no_dbus_fast = {}, False, False
     state = MagicMock(connected=True, zones=[1, 2], profiles=[MagicMock()] * 5)
     page = GamesPage(state, MagicMock(), MagicMock(), engine)
@@ -131,3 +132,86 @@ def test_right_now_takes_the_cover_of_whats_playing(app, tmp_path):
         art=f"file://{tmp_path}/a.png"),))
     page, _ = page_with([], ctx, None)
     assert page.cover.image is not None and not page.cover.isHidden()
+
+
+def test_the_wait_before_switching_back_is_set_with_a_slider(app):
+    page, engine = page_with([])
+    row = page.grace
+    assert row.slider.value() == 10 and row.value_label.text() == "1 s"
+    assert (row.slider.minimum(), row.slider.maximum()) == (0, 30)  # none to 3 s, in tenths
+    engine.set_grace.assert_not_called()  # showing the page sets nothing
+    row.slider.setValue(0)  # as the keyboard or a click on the groove does: it's saved
+    engine.set_grace.assert_called_with(0.0)
+    assert row.value_label.text() == "0 ms"
+    row.slider.setSliderDown(True)  # while dragging the engine has it, the file doesn't yet
+    row.slider.setValue(25)
+    engine.set_grace.assert_called_with(2.5, save=False)
+    assert row.value_label.text() == "2.5 s"
+    row.slider.setSliderDown(False)  # let go: saved
+    engine.set_grace.assert_called_with(2.5)
+    page, _ = page_with([], grace_s=0.4)
+    assert page.grace.slider.value() == 4 and page.grace.value_label.text() == "400 ms"
+    page, _ = page_with([], grace_s=0.0)
+    assert page.grace.slider.value() == 0 and page.grace.value_label.text() == "0 ms"
+    page, _ = page_with([Rule("Edit", "app", "kate", slot=3)], grace_s=3.0)
+    assert page.grace.slider.value() == 30 and page.grace.value_label.text() == "3 s"
+    assert page.pages.pages[0].isAncestorOf(page.grace)  # with the list of rules, not in a rule's editor
+
+
+def test_the_slider_sets_the_engines_wait_and_keeps_it(app, monkeypatch, tmp_path):
+    from g502hub import settings
+    from g502hub.gui.rules_engine import RulesEngine
+    monkeypatch.setattr(settings, "PATH", tmp_path / "settings.json")
+
+    def page():
+        engine = RulesEngine(MagicMock(connected=True, heading_key=1), MagicMock())
+        state = MagicMock(connected=True, zones=[1, 2], profiles=[MagicMock()] * 5)
+        return GamesPage(state, MagicMock(), MagicMock(), engine), engine
+    p, engine = page()
+    assert p.grace.slider.value() == 10 and engine.grace_s == 1.0  # nobody chose yet: a second
+    p.grace.slider.setSliderDown(True)
+    p.grace.slider.setValue(3)
+    assert engine.grace_s == 0.3 and not settings.PATH.exists()  # dragging: at once, and nothing written
+    p.grace.slider.setSliderDown(False)
+    assert settings.load() == {"rule_grace_s": 0.3}
+    p, engine = page()  # the app started again
+    assert engine.grace_s == 0.3 and p.grace.slider.value() == 3 and p.grace.value_label.text() == "300 ms"
+    p.grace.slider.setValue(0)
+    assert engine.grace_s == 0.0 and settings.load() == {"rule_grace_s": 0.0}
+
+
+def test_the_page_says_what_the_engine_does(app):
+    from g502hub.gui import rules_engine
+    page, _ = page_with([])
+    assert "three times a second" in page.grace.toolTip() and "0.3 s" in page.grace.toolTip()
+    assert rules_engine.TICK_MS == 300
+    assert "Media rules always wait 3 seconds" in page.grace_hint.text() and rules_engine.MEDIA_GRACE_S == 3.0
+
+
+def test_a_long_name_for_the_wait_doesnt_widen_the_panel(app):
+    from PySide6.QtCore import QTranslator
+    from PySide6.QtWidgets import QLabel
+    from g502hub.gui import theme
+    from g502hub.gui.app import PANEL_WIDTH
+    long = {("GamesPage", "Wait before switching back"): "Задержка перед возвратом к прежнему профилю",
+            ("GamesPage", "How long a game"): "Wartezeit, Benachrichtigung, Zurückschalten, Medienregeln. " * 6,
+            ("GamesPage", "G502 Hub looks at"): "Etwa dreimal pro Sekunde, deshalb bis zu 0,3 s länger. " * 3,
+            ("Labels", "{seconds} s"): "{seconds} секунды"}
+
+    class Long(QTranslator):  # every new text goes through tr(), under the page's name
+        def translate(self, context, source, disambiguation=None, n=-1):
+            return next((text for (where, start), text in long.items()
+                         if where == context and source.startswith(start)), source)
+
+    translator = Long()
+    app.installTranslator(translator)
+    try:
+        page, _ = page_with([Rule("Edit", "app", "kate", slot=3)], grace_s=2.5)
+    finally:
+        app.removeTranslator(translator)
+    page.panel.setStyleSheet(theme.STYLESHEET)  # the fonts the window has
+    assert page.grace.findChild(QLabel, "Heading").text() == "ЗАДЕРЖКА ПЕРЕД ВОЗВРАТОМ К ПРЕЖНЕМУ ПРОФИЛЮ"
+    assert page.grace.value_label.text() == "2.5 секунды"
+    assert page.grace_hint.text().startswith("Wartezeit") and page.grace.toolTip().startswith("Etwa dreimal")
+    assert page.grace.minimumSizeHint().width() <= PANEL_WIDTH - 64  # the panel less its margins
+    assert page.panel.widget().minimumSizeHint().width() <= PANEL_WIDTH

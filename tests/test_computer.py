@@ -1658,7 +1658,7 @@ def test_the_buttons_page_edits_the_computer_profile(rig):
 def test_the_rule_editor_lists_them(rig):
     key = rig.add("Elden Ring")
     rule = Rule("Game", "game", "any", profile=key)
-    engine = MagicMock(rules=[rule], seen_media=[], seen_apps=[], active=None, context=None, error=None)
+    engine = MagicMock(rules=[rule], seen_media=[], seen_apps=[], active=None, context=None, error=None, grace_s=1.0)
     p = GamesPage(rig.state, MagicMock(), MagicMock(), engine)
     p.edit(rule)
     assert p.slot.value() == key and p.slot.values == [None, 1, 2, 3, 4, 5, key]
