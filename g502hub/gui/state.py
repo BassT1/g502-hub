@@ -157,6 +157,7 @@ class MouseState(QObject):
         # device thread as soon as the mouse has it, and read on the Button Spy's.
         self.playing = None
         self._heading = None  # the key activate() was last asked for, until the mouse is on it
+        self._heading_level = None  # and the DPI level it's to start on, if it's a computer profile
         self._switch = 0  # counts the switches asked for: only the last one's answer matters
         self._host = None  # the hostmode.HostSetup the mouse has, once the jobs on their way are done
         self._plan = None  # what its buttons do (computer.Plan)
@@ -262,6 +263,8 @@ class MouseState(QObject):
             return
         # Where a computer profile's DPI buttons had left it: the mouse was on its own profile to be read
         level = self._before_sniping if self.sniping else self.dpi_index
+        if isinstance(self._heading, str):  # it went away while that one was being turned on: as if it had been on
+            self.computer_id, level = self._heading, self._heading_level
         for key in ("name", "model", "device_id", "firmware", "info", "zones", "dpi_range", "dpi_ranges",
                     "intervals", "directory", "profiles", "factory", "dpi_index", "pages", "positions",
                     "photo", "wireless", "connection", "battery", "host_buttons"):
@@ -628,6 +631,7 @@ class MouseState(QObject):
             self._remember_computer(key)
         self.sniping = False
         index, before, switch = self._level(item.profile, level), self._host, self._new_switch(key)
+        self._heading_level = index
 
         def done():
             if switch != self._switch:

@@ -1088,6 +1088,27 @@ def test_the_dpi_level_survives_a_sleep(rig, sniper):
     assert (s.dpi_index, dev.dpi) == (2, 3200)
 
 
+def test_the_dpi_level_survives_a_return_that_is_cut_off(rig):
+    """The mouse was read, and went away again before the profile was on: twice, and with nothing shown for it."""
+    s, dev = rig.state, rig.dev
+    key = rig.add()
+    rig.turn_on(key)
+    s.dpi_button("up")
+    rig.settle()
+    seen = []
+    s.activeChanged.connect(lambda: seen.append((s.active_key, s.dpi_index)))
+    dev.gone = True
+    s._poll()
+    rig.settle()
+    dev.dpi, dev.fail["mapping"] = None, OSError(19, "No such device")
+    for _ in range(2):
+        back_again(rig)
+        assert not s.connected
+    dev.fail.clear()
+    back_again(rig)
+    assert (s.active_key, s.dpi_index, dev.dpi) == (key, 2, 3200) and seen == [(key, 2)]
+
+
 @pytest.mark.parametrize("now", ["deleted", "without that level", "on a slot", "switching", "started again"])
 def test_a_dpi_level_from_before_isnt_carried_anywhere_else(rig, now):
     s, dev = rig.state, rig.dev
