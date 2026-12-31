@@ -657,8 +657,9 @@ class KeyCapture(ElideButton):
             return
         usage = keys.EVDEV_TO_HID.get(code)
         if usage:
+            mods = self._mods  # unchecking forgets them
             self.setChecked(False)
-            self.captured.emit(self._mods, usage)
+            self.captured.emit(mods, usage)
 
     def keyReleaseEvent(self, e):
         if not self.isChecked():
