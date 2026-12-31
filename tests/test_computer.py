@@ -1463,7 +1463,7 @@ def test_the_poll_leaves_a_held_button_alone(rig, two):
     assert dev.log == [] and s._taken_back == [] and s.active_key == two.closes
     dev.mode = MODE_ONBOARD  # this is: it's put right once the button is up
     poll()
-    assert dev.log == [] and s._taken_back == []
+    assert dev.log == [("spy_start",)] and s._taken_back == []  # nothing is set up, it only watches the button
     rig.button(LEFT, False)
     poll()
     assert dev.mode == MODE_HOST and tuple(dev.mapping) == APPS and s.active_key == two.closes
@@ -1496,6 +1496,28 @@ def test_a_mapping_isnt_kept_back_for_good(rig, two, monkeypatch):
     s._poll()
     rig.settle()
     assert mappings(rig) == [MOUSES] and s.playing[1] == MOUSES
+
+
+@pytest.mark.parametrize("button", [LEFT, G4])
+def test_a_mouse_that_started_over_while_a_button_was_held(rig, two, button):
+    """It's on its own profile then, and reports no button any more: the app would wait for ever for the end
+    of one that's up long since."""
+    s, dev = rig.state, rig.dev
+    rig.turn_on(two.closes)
+    rig.button(button, True)
+    dev.mode, dev.mapping, dev.spying = MODE_ONBOARD, list(range(1, 12)), False
+    rig.button(button, False)
+    assert s.held() == 1 << button  # nobody said so
+    dev.log.clear()
+    for _ in range(3):
+        s._poll()
+        rig.settle()
+    assert dev.mode == MODE_ONBOARD and mappings(rig) == []  # for all the app knows it's still down
+    rig.tap(RIGHT)
+    s._poll()
+    rig.settle()
+    assert dev.mode == MODE_HOST and tuple(dev.mapping) == APPS and s.active_key == two.closes
+    assert not any(kind == "error" for kind, _ in rig.messages)
 
 
 def test_gshift_waits_for_any_click_of_the_mouses(rig):

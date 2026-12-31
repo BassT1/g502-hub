@@ -386,7 +386,10 @@ class MouseState(QObject):
                 self.hand_over(playing[0])  # what it waited for ended unseen: the Button Spy started over
             return
         if self.held():
-            return  # setting it up again would end what that button does: at the next look
+            # Setting it up again would end what that button does: at the next look. But if the mouse started
+            # over by itself, it reports no button any more, and the end of this one would never be seen
+            self.bridge.call(lambda dev: dev.spy_start())
+            return
         if self._too_often():
             self.leave_computer(self.tr("Another program keeps taking the mouse back, so the profile was turned off. "
                                         "Close Piper, Solaar or anything else that sets up the mouse."), forget=False)
