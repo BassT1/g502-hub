@@ -226,6 +226,8 @@ class HostG502(MemoryG502):
         return self.current if self.mode == MODE_ONBOARD else 0
 
     def set_current_profile(self, sector):
+        if self.gone:
+            raise OSError(19, "No such device")
         if self.mode != MODE_ONBOARD:
             raise HidppError(0x02, 12, 3)
         super().set_current_profile(sector)
@@ -631,8 +633,8 @@ def app():
 
 
 @pytest.fixture
-def rig(app, monkeypatch):
-    r = Rig(app, monkeypatch, HostG502())
+def rig(app, monkeypatch, request):
+    r = Rig(app, monkeypatch, getattr(request, "param", HostG502)())
     yield r
     r.stop()
 
@@ -1040,6 +1042,62 @@ def test_another_program_is_told_off_only_so_often(rig):
     assert rig.messages[-1][0] == "error" and "Piper" in rig.messages[-1][1]
 
 
+def fight(rig):
+    """Another program takes the mouse out of host mode until the app gives up; how many times it took."""
+    for n in range(1, 10):
+        rig.dev.mode = MODE_ONBOARD
+        rig.state._poll()
+        rig.settle()
+        if rig.dev.mode == MODE_ONBOARD:
+            return n
+
+
+def test_a_profile_given_up_comes_back_with_the_mouse(rig):
+    """It was turned off because of another program, not by the user: it stays the one they chose."""
+    s, dev = rig.state, rig.dev
+    key = rig.add(buttons={G4: Key(0, A)})
+    rig.turn_on(key)
+    assert fight(rig) == state_module.TAKE_BACK_TIMES + 1
+    assert s.computer_id is None and settings.load()["computer_profile"] == key
+    dev.log.clear()
+    for _ in range(5):  # but as long as the mouse stays there, it's left to the other program
+        s._poll()
+        rig.settle()
+    assert s.computer_id is None and dev.log == []
+    dev.gone = True
+    s._poll()
+    rig.settle()
+    back_again(rig)
+    assert s.computer_id == key and dev.mode == MODE_HOST
+    rig.tap(G4)
+    assert rig.uinput.keys == [(KEY_A, 1), (KEY_A, 0)]
+    assert fight(rig) == state_module.TAKE_BACK_TIMES + 1  # still running: no longer a fight than the first
+    rig.stop()
+    rig.uinput = Uinput()
+    rig.start()
+    assert rig.state.computer_id == key
+
+
+@pytest.mark.parametrize("then", ["a slot", "another", "a rule's was given up"])
+def test_what_was_chosen_since_counts_more_than_a_profile_given_up(rig, then):
+    s, dev = rig.state, rig.dev
+    one, two = rig.add("One"), rig.add("Two")
+    rig.turn_on(one)
+    if then == "a rule's was given up":
+        s.activate(two, remember=False)
+        rig.settle()
+    fight(rig)
+    if then == "a slot":
+        rig.turn_on(3)
+    elif then == "another":
+        rig.turn_on(two)
+    dev.gone = True
+    s._poll()
+    rig.settle()
+    back_again(rig)
+    assert s.active_key == {"a slot": 3, "another": two, "a rule's was given up": one}[then]
+
+
 def test_unplugging_and_back(rig):
     s, dev = rig.state, rig.dev
     key = rig.add(buttons={G4: Key(0, A)})
@@ -1062,6 +1120,91 @@ def back_again(rig, mouse=None):
     dev.gone, dev.mode, dev.mapping = False, MODE_ONBOARD, list(range(1, 12))
     rig.state.load()
     rig.settle()
+
+
+@pytest.mark.parametrize("sniper", [False, True])
+def test_the_dpi_level_survives_a_sleep(rig, sniper):
+    """The profile comes back on the level it was on, without a "1600 DPI" popup at every wake."""
+    s, dev = rig.state, rig.dev
+    key = rig.add(buttons={G4: special("dpi-up"), G5: special("dpi-shift")})
+    rig.turn_on(key)
+    rig.tap(G4)
+    if sniper:
+        rig.button(G5, True)  # held while the mouse goes, and let go before it's back
+    assert (s.dpi_index, dev.dpi, s.sniping) == ((0, 800, True) if sniper else (2, 3200, False))
+    seen = []
+    s.activeChanged.connect(lambda: seen.append((s.active_key, s.dpi_index)))
+    dev.gone = True
+    s._poll()
+    rig.settle()
+    rig.mask = 0
+    dev.dpi, dev.dpi_index = None, 1  # its RAM is empty
+    back_again(rig)
+    assert (s.active_key, s.dpi_index, dev.dpi, s.sniping) == (key, 2, 3200, False)
+    assert seen == [(key, 2)]
+    rig.tap(G5)
+    assert (s.dpi_index, dev.dpi) == (2, 3200)
+
+
+def test_the_dpi_level_survives_a_return_that_is_cut_off(rig):
+    """The mouse was read, and went away again before the profile was on: twice, and with nothing shown for it."""
+    s, dev = rig.state, rig.dev
+    key = rig.add()
+    rig.turn_on(key)
+    s.dpi_button("up")
+    rig.settle()
+    seen = []
+    s.activeChanged.connect(lambda: seen.append((s.active_key, s.dpi_index)))
+    dev.gone = True
+    s._poll()
+    rig.settle()
+    dev.dpi, dev.fail["mapping"] = None, OSError(19, "No such device")
+    for _ in range(2):
+        back_again(rig)
+        assert not s.connected
+    dev.fail.clear()
+    back_again(rig)
+    assert (s.active_key, s.dpi_index, dev.dpi) == (key, 2, 3200) and seen == [(key, 2)]
+
+
+@pytest.mark.parametrize("now", ["deleted", "without that level", "on a slot", "switching", "started again"])
+def test_a_dpi_level_from_before_isnt_carried_anywhere_else(rig, now):
+    s, dev = rig.state, rig.dev
+    one, two = rig.add("One"), rig.add("Two", {G4: MouseButton(8)})
+    rig.turn_on(one)
+    s.dpi_button("up")
+    rig.settle()
+    assert dev.dpi == 3200
+    if now == "switching":  # to another one while the mouse goes
+        dev.fail["mapping"] = OSError(19, "No such device")
+        s.activate(two)
+        rig.settle()
+        dev.fail.clear()
+        assert not s.connected
+    elif now == "started again":
+        rig.stop()
+        rig.uinput = Uinput()
+        rig.start()
+        assert s is not rig.state
+        s = rig.state
+    else:
+        if now == "on a slot":
+            rig.turn_on(2)
+        dev.gone = True
+        s._poll()
+        rig.settle()
+    if now == "without that level":
+        s.edit(lambda p: p.dpi.__setitem__(2, 0), slot=one)
+    if now == "deleted":
+        s.remove_computer_profile(one)
+        back_again(rig)
+        assert (s.active_key, s.dpi_index) == (1, 0)
+        rig.turn_on(two)
+    elif now != "started again":
+        back_again(rig)
+    wanted = {"deleted": (two, 1), "without that level": (one, 1), "on a slot": (2, 0),
+              "switching": (two, 1), "started again": (one, 1)}[now]
+    assert (s.active_key, s.dpi_index) == wanted
 
 
 def test_the_profile_comes_back_when_the_button_spy_misses_the_mouse_first(rig):
@@ -1461,6 +1604,37 @@ def test_a_rule_leaves_the_users_own_choice_alone(rig, rules):
     assert rig.state.active_key == 3
 
 
+@pytest.mark.parametrize("on", ["a computer profile", "a slot"])
+def test_a_rule_for_the_profile_that_is_on_anyway(rig, rules, on):
+    """There's nothing to go back from when it ends: the DPI level stays where the user put it."""
+    s, dev = rig.state, rig.dev
+    key, other = rig.add("Desk") if on == "a computer profile" else 2, rig.add("Game")
+    rig.turn_on(key)
+    rules.rules = [Rule("Any", "game", "any", **{"slot" if key == 2 else "profile": key}),
+                   Rule("Two", "app", "firefox", profile=other)]
+
+    def level_up():
+        if key == 2:
+            dev.dpi_index = 2  # the mouse switches it itself
+            s._poll()
+        else:
+            s.dpi_button("up")
+        rig.settle()
+    rules.tick(GAME)
+    level_up()
+    assert (s.active_key, s.dpi_index) == (key, 2)
+    seen = []
+    s.activeChanged.connect(lambda: seen.append((s.active_key, s.dpi_index)))
+    rules.ended()
+    assert rules.active is None and seen == [] and (s.active_key, s.dpi_index) == (key, 2)
+    rules.tick(context.Context(app="firefox", title="", pid=None, game=None, media=()))
+    assert s.active_key == other
+    rules.tick(GAME)  # from one rule to the other: this one's is where the first would have gone back to
+    level_up()
+    rules.ended()
+    assert (s.active_key, s.dpi_index) == (key, 2)
+
+
 def test_a_rule_with_a_deleted_profile(rig, rules):
     mine, game = rig.add("Desk"), rig.add("Game")
     slot = rig.state.active_slot
@@ -1475,6 +1649,208 @@ def test_a_rule_with_a_deleted_profile(rig, rules):
     assert rules.active is not None and rig.state.active_key == slot
 
 
+def away_and_back(rig, rules):
+    """The mouse sleeps and wakes while the same thing stays in front."""
+    rig.dev.gone = True
+    rig.state._poll()
+    rig.settle()
+    rules.tick(rules.context)
+    back_again(rig)
+    rules.tick(rules.context)
+
+
+def test_a_rule_on_when_the_mouse_comes_back_doesnt_use_up_the_retry(rig, rules):
+    """The rule's computer profile is the one to go back to then; the user's own is still to be tried."""
+    s, slot = rig.state, rig.state.active_slot
+    mine, game = rig.add("Desk"), rig.add("Game")
+    rig.turn_on(mine)
+    fight(rig)
+    rules.rules = [Rule("Any", "game", "any", profile=game)]
+    rules.tick(GAME)
+    away_and_back(rig, rules)
+    assert s.active_key == game
+    rules.ended()
+    assert s.active_key == slot and settings.load()["computer_profile"] == mine
+    away_and_back(rig, rules)
+    assert s.active_key == mine and rig.dev.mode == MODE_HOST
+
+
+def test_a_profile_picked_after_one_was_given_up_settles_it(rig, rules):
+    """From then on nothing is left to try again, so what a rule turned on stays on."""
+    mine, other = rig.add("Desk"), rig.add("Other")
+    rig.turn_on(mine)
+    fight(rig)
+    rig.turn_on(other)
+    rules.rules = [Rule("Any", "game", "any", slot=2)]
+    rules.tick(GAME)
+    away_and_back(rig, rules)
+    assert rig.state.active_key == 2
+    rules.ended()
+    assert rig.state.active_key == other
+
+
+@pytest.mark.parametrize("given_up, before", [("the user's", "Desk"), ("the rule's", "Desk"), ("the rule's", 2)])
+def test_a_rule_keeps_its_profile_after_one_was_given_up(rig, rules, given_up, before):
+    """The first return after that is like the app's start: the user's own profile, and over it the rule's."""
+    s, game = rig.state, rig.add("Game")
+    mine = rig.add(before) if before == "Desk" else before
+    rig.turn_on(mine)
+    wants = 3 if given_up == "the user's" else game  # a slot, so that no computer profile is on
+    rules.rules = [Rule("Any", "game", "any", **{"slot" if wants == 3 else "profile": wants})]
+    if given_up == "the rule's":
+        rules.tick(GAME)
+    assert fight(rig) and s.computer_id is None
+    rules.tick(GAME)
+    seen = []
+    s.activeChanged.connect(lambda: seen.append(s.active_key))
+    away_and_back(rig, rules)
+    assert rules.active is not None and s.active_key == wants
+    assert seen == [wants]  # no popup for the user's own on the way
+    rules.ended()
+    assert rules.active is None and s.active_key == mine
+
+
+def test_a_profile_picked_over_a_rule_comes_back_after_it_was_given_up(rig, rules):
+    """The rule was on already and the user moved away from its profile: it leaves theirs alone until it ends,
+    as it does after any other sleep."""
+    rig.turn_on(rig.add("Desk"))
+    rules.rules = [Rule("Any", "game", "any", profile=rig.add("Game")), Rule("Two", "app", "firefox", slot=3)]
+    rules.tick(GAME)
+    other = rig.add("Other")
+    rig.turn_on(other)
+    away_and_back(rig, rules)
+    assert rig.state.active_key == other
+    fight(rig)
+    for _ in range(2):
+        away_and_back(rig, rules)
+        assert rules.active is not None and rig.state.active_key == other
+
+
+@pytest.mark.parametrize("slot", [1, 3])  # the mouse is on the first one already
+def test_a_rule_that_came_on_since_a_profile_was_given_up_keeps_its_own(rig, rules, slot):
+    s, dev, other = rig.state, rig.dev, rig.add("Other")
+    rules.rules = [Rule("Any", "game", "any", profile=rig.add("Game")), Rule("Two", "app", "firefox", slot=slot)]
+    rules.tick(GAME)
+    rig.turn_on(other)
+    fight(rig)
+    assert s.active_key == 1
+    rules.tick(context.Context(app="firefox", title="", pid=None, game=None, media=()))
+    away_and_back(rig, rules)
+    assert s.active_key == slot
+    rules.ended()
+    assert s.active_key == other
+
+
+@pytest.mark.parametrize("included", [True, False])
+def test_quitting_while_the_mouse_comes_back_leaves_it_as_it_is(rig, rules, included):
+    """The answer comes while it's quitting: too late for the rule that's on, whose slot would even be
+    written to the mouse's memory if it isn't included."""
+    dev = rig.dev
+    rig.turn_on(rig.add("Desk"))
+    rig.state.set_slot_enabled(3, included)
+    fight(rig)
+    rules.rules = [Rule("Any", "game", "any", slot=2), Rule("Two", "app", "firefox", slot=3)]
+    rules.tick(GAME)
+    dev.gone = True
+    rig.state._poll()
+    rig.settle()
+    # The second one takes over while the mouse is away
+    rules.tick(context.Context(app="firefox", title="", pid=None, game=None, media=()))
+    writes, dev.gone = list(dev.writes), False
+    rig.state.load()
+    rig.stop()
+    assert dev.current == 2 and dev.mode == MODE_ONBOARD and dev.writes == writes
+
+
+def test_a_rule_doesnt_take_over_from_a_choice_made_since(rig, rules):
+    game = rig.add("Game")
+    rules.rules = [Rule("Any", "game", "any", profile=game)]
+    rules.tick(GAME)
+    fight(rig)
+    rig.turn_on(2)
+    away_and_back(rig, rules)
+    assert rules.active is not None and rig.state.active_key == 2
+    rules.ended()
+    assert rig.state.active_key == 2
+
+
+@pytest.mark.parametrize("on", ["the user's", "another rule's"])
+def test_the_mouse_goes_away_as_a_rule_switches_it(rig, rules, on):
+    """Both come back with it: the rule's slot, and the user's own computer profile when the rule ends."""
+    s, dev, mine = rig.state, rig.dev, rig.add("Desk")
+    rig.turn_on(mine)
+    rules.rules = [Rule("Any", "game", "any", slot=3), Rule("Two", "app", "firefox", slot=2)]
+    if on == "another rule's":
+        rules.tick(context.Context(app="firefox", title="", pid=None, game=None, media=()))
+    dev.gone = True  # and no poll has noticed yet
+    assert s.connected
+    rules.tick(GAME)
+    away_and_back(rig, rules)
+    assert rules.active is not None and s.active_key == 3
+    rules.ended()
+    assert s.active_key == mine and dev.mode == MODE_HOST
+
+
+def test_the_mouse_goes_away_as_a_rule_switches_it_time_and_again(rig, rules):
+    """Each time counts for itself once a profile was on in between."""
+    s, dev, mine = rig.state, rig.dev, rig.add("Desk")
+    rig.turn_on(mine)
+    rules.rules = [Rule("Any", "game", "any", slot=3)]
+    for _ in range(3):
+        dev.gone = True
+        rules.tick(GAME)
+        rules.ended()  # over before the mouse is back
+        away_and_back(rig, rules)
+        assert s.active_key == mine
+    dev.gone = True
+    rules.tick(GAME)
+    away_and_back(rig, rules)
+    assert s.active_key == 3
+
+
+def test_the_mouse_goes_away_again_right_after_it_was_read(rig, rules):
+    """A profile given up counts as tried once it was on, or the rule's over it."""
+    s, dev, mine = rig.state, rig.dev, rig.add("Desk")
+    rig.turn_on(mine)
+    fight(rig)
+    rules.rules = [Rule("Any", "game", "any", slot=2), Rule("Two", "app", "firefox", slot=3)]
+    rules.tick(GAME)
+    dev.gone = True
+    s._poll()
+    rig.settle()
+    rules.tick(context.Context(app="firefox", title="", pid=None, game=None, media=()))
+    set_mode = dev.set_mode
+
+    def goes_away(mode):
+        dev.gone = mode == MODE_HOST
+        set_mode(mode)
+    dev.set_mode = goes_away
+    back_again(rig)
+    assert dev.gone and not s.connected
+    dev.set_mode = set_mode
+    away_and_back(rig, rules)
+    assert rules.active is not None and s.active_key == 3
+    rules.ended()
+    assert s.active_key == mine
+
+
+def test_a_slot_the_mouse_refuses_leaves_the_users_profile_on(rig, rules):
+    """The rule is tried once more after the mouse was read again, not over and over."""
+    s, dev, mine = rig.state, rig.dev, rig.add("Desk")
+    rig.turn_on(mine)
+    tries = []
+
+    def refuse(sector):
+        tries.append(sector)
+        raise device.HidppError(0x02, 12, 3)
+    dev.set_current_profile = refuse
+    rules.rules = [Rule("Any", "game", "any", slot=3)]
+    rules.tick(GAME)
+    assert tries == [3, 3] and s.active_key == mine and dev.mode == MODE_HOST
+    rules.ended()
+    assert s.active_key == mine and len(tries) == 2
+
+
 def test_a_rule_waits_for_the_mouse(rig, rules):
     key = rig.add("Game")
     rules.rules = [Rule("Any", "game", "any", profile=key)]
@@ -1487,6 +1863,68 @@ def test_a_rule_waits_for_the_mouse(rig, rules):
     rig.settle(lambda: rig.state.connected)
     rules.tick(GAME)
     assert rig.state.active_key == key
+
+
+class XPlus(HostG502):
+    """Not a HERO, which is what the app takes the mouse for until it has read it."""
+
+    def __init__(self):
+        super().__init__()
+        self.product_id = 0xC095
+
+
+@pytest.mark.parametrize("rig", [HostG502, XPlus], indirect=True)
+@pytest.mark.parametrize("wants", ["profile", "slot", "a deleted profile", "nothing"])
+def test_a_rule_that_matches_before_the_first_read(rig, rules, wants):
+    """The app starts with a game in front: its rule is on at the first look, seconds before a mouse
+    behind a receiver has been read."""
+    mine, game = rig.add("Desk"), rig.add("Game")
+    rig.turn_on(mine)
+    if wants == "a deleted profile":
+        rig.state.remove_computer_profile(game)
+    rig.stop()
+    rig.uinput = Uinput()
+    rig.state = rules.state = state_module.MouseState()
+    rig.engine = macro_engine.MacroEngine(rig.state, SimpleNamespace(typing=lambda c: None))
+    rules.rules = [Rule("Any", "game", "any", lighting="game", slot=3 if wants == "slot" else None,
+                        profile=game if "profile" in wants else None)]
+    rules.tick(GAME)
+    rules.tick(GAME)
+    assert rules.active is not None and not rig.state.connected
+    rig.state.load()
+    rig.settle()
+    rules.tick(GAME)
+    assert rig.state.active_key == {"profile": game, "slot": 3}.get(wants, mine)
+    switched = []
+    rig.state.activeChanged.connect(lambda: switched.append(rig.state.active_key))
+    rules.tick(GAME)
+    assert switched == [] and rules.active is not None  # once is enough
+    rules.tick(DESKTOP)
+    rules.tick(DESKTOP, rules_engine.GRACE_S - 0.1)
+    assert switched == [] and rules.active is not None
+    rules.tick(DESKTOP, 0.2)  # it ends when it would have
+    assert rules.active is None and rig.state.active_key == mine
+    assert switched == ([mine] if wants in ("profile", "slot") else [])
+
+
+@pytest.mark.parametrize("rig", [HostG502, XPlus], indirect=True)
+def test_a_rule_over_before_the_first_read_changes_nothing(rig, rules):
+    mine, game = rig.add("Desk"), rig.add("Game")
+    rig.turn_on(mine)
+    rig.stop()
+    rig.uinput = Uinput()
+    rig.state = rules.state = state_module.MouseState()
+    rig.engine = macro_engine.MacroEngine(rig.state, SimpleNamespace(typing=lambda c: None))
+    switched = []
+    rig.state.activeChanged.connect(lambda: switched.append(rig.state.active_key))
+    rules.rules = [Rule("Any", "game", "any", profile=game)]
+    rules.tick(GAME)
+    rules.ended()
+    assert rules.active is None and not rig.state.connected
+    rig.state.load()
+    rig.settle()
+    rules.tick(DESKTOP)
+    assert switched == [mine] and rig.state.active_key == mine
 
 
 def test_a_game_that_ends_while_the_mouse_is_away(rig, rules):

@@ -67,6 +67,13 @@ def test_a_short_gap_keeps_the_rule_on(engine):
     assert engine.state.activate.call_count == 1  # never switched back and forth
 
 
+def test_the_state_may_be_a_plain_stand_in():
+    """The engine hands the state a function, as the macro engine does, and connects to no signal of it."""
+    state = SimpleNamespace(connected=True, heading_key=1)
+    e = RulesEngine(state, SimpleNamespace(override=None, set_override=lambda spec: None))
+    assert state.resumed == e._show_over
+
+
 def test_the_rule_ends_once_the_gap_lasts(engine):
     tick(engine, playing("Song A"))
     engine.state.heading_key = 2

@@ -53,6 +53,7 @@ class RulesEngine(QObject):
         self._ours = None  # the profile that rule switched to
         self._waiting = False  # there's a profile to switch to or go back to, but the mouse isn't there
         self._gone_since = None  # when the active rule stopped matching (it ends after its grace)
+        state.resumed = self._show_over
         self._timer = QTimer(self, interval=TICK_MS)
         self._timer.timeout.connect(self._tick)
         # One more look the moment a game, app or window rule's wait is over, so that it ends then
@@ -192,7 +193,9 @@ class RulesEngine(QObject):
     def _show_profile(self, rule):
         """Switch to the profile a rule wants, or back once none does."""
         s, target = self.state, self.target(rule)
-        self._waiting = not s.connected and (target or self._before) is not None
+        # Not target: until a mouse has been read, nobody knows whether the rule's profile is for it
+        wanted = rule is not None and (rule.profile or rule.slot)
+        self._waiting = not s.connected and bool(wanted or self._before is not None)
         if not s.connected:
             return
         if target:
@@ -201,14 +204,23 @@ class RulesEngine(QObject):
             self._ours = target
             if s.heading_key != target:
                 s.activate(target, remember=False)
+            else:
+                s.by_rule = True  # nothing to switch, but it's the rule's from now on
         elif self._before is not None:
-            # Go back, unless the user moved to another profile meanwhile
-            if s.heading_key == self._ours:
+            # Go back, unless the user moved to another profile meanwhile, or it's the same one: turning
+            # that on again would put its DPI level back to the default
+            if s.heading_key == self._ours != self._before:
                 if isinstance(self._before, str) and s.computer_profile(self._before) is None:
                     s.leave_computer()  # it was deleted meanwhile
                 else:
                     s.activate(self._before, remember=False)
             self._before = None
+
+    def _show_over(self):
+        """The user's own profile is on again: the rule that's on shows its profile over it."""
+        if self.active is not None:
+            self._before = None  # what's on now, not the slot the mouse was left on
+            self._show_profile(self.active)
 
     def _switch(self, rule):
         before, self.active = self.active, rule
