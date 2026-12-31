@@ -980,6 +980,142 @@ def test_a_live_effect_ending_with_a_switch_leaves_the_new_profiles_lights(rig):
     assert lights_after(rig, lambda: (s.activate(key), LiveLighting._restore_saved_lighting(SimpleNamespace(state=s)))) == {0: red, 1: red}
 
 
+class Claiming(HostG502):
+    """A mouse whose lights have to be claimed before they can be set, as a G502 X PLUS's (0x8071): the first
+    write after the app took the mouse over claims them. `early`: the mouse acknowledges the first effect
+    after each claim without showing it. Nobody has measured that, but lights that stay on after a start,
+    until they are set again by hand, look just like it."""
+    early = True
+
+    def __init__(self):
+        super().__init__()
+        self.claimed, self.shows = False, {}
+
+    def set_mode(self, mode):
+        super().set_mode(mode)
+        if mode == MODE_ONBOARD:
+            self.claimed, self.shows = False, {}  # its own lighting again
+
+    def set_led(self, zone, effect, persistence=0):
+        first = self.mode == MODE_HOST and not self.claimed  # on its own profile nothing here needs one
+        if first:
+            self.claimed = True
+            self.rgb_claims += 1
+        super().set_led(zone, effect, persistence)
+        if not (first and self.early):
+            self.shows[zone] = effect
+
+
+def led_writes(dev):
+    return [e[1] for e in dev.log if e[0] == "led"]
+
+
+@pytest.mark.parametrize("rig", [Claiming], indirect=True)
+def test_claimed_lights_are_sent_again_a_moment_later(rig, monkeypatch):
+    """Twice for each claim, and never at a poll or at a switch that claims nothing."""
+    monkeypatch.setattr(state_module, "LIGHTS_AGAIN_MS", (80, 200))
+    s, dev, red = rig.state, rig.dev, LedEffect.fixed((255, 0, 0))
+    key, other = s.add_computer_profile(in_red()), s.add_computer_profile(in_red())
+    rig.turn_on(key)
+    assert dev.shows == {1: red} and dev.leds == {0: red, 1: red}  # zone 0 was acknowledged, and still isn't lit
+    rig.settle(lambda: dev.shows == {0: red, 1: red})
+    rig.settle(lambda: not s._again_timer.isActive() and not s._led_timer.isActive() and not s._again_left)
+    assert led_writes(dev) == [0, 1, 0, 1, 0, 1] and dev.rgb_claims == 1
+    dev.log.clear()
+    rig.turn_on(other)  # the same lights: nothing is sent, as before
+    for _ in range(3):
+        s._poll()
+        rig.pump(0.05)
+    rig.settle()
+    assert s.computer_id == other and led_writes(dev) == [] and not s._again_timer.isActive()
+    # ... and again when the mouse had to be taken back, which claims them anew
+    dev.set_mode(MODE_ONBOARD)
+    dev.log.clear()
+    s._poll()
+    rig.settle(lambda: dev.shows == {0: red, 1: red})
+    rig.settle(lambda: not s._again_timer.isActive() and not s._led_timer.isActive())
+    assert led_writes(dev) == [0, 1, 0, 1, 0, 1] and dev.rgb_claims == 2
+
+
+@pytest.mark.parametrize("rig", [Claiming], indirect=True)
+def test_the_later_time_leaves_an_animation_alone(rig, monkeypatch):
+    """A color cycle starts over each time it's sent: once more is enough."""
+    monkeypatch.setattr(state_module, "LIGHTS_AGAIN_MS", (30, 90))
+    s, dev, cycle = rig.state, rig.dev, LedEffect.cycle(4000, 100)
+    profile = in_red()
+    profile.set_led(1, cycle)
+    rig.turn_on(s.add_computer_profile(profile))
+    rig.settle(lambda: not s._again_timer.isActive() and not s._led_timer.isActive() and not s._again_left)
+    assert led_writes(dev) == [0, 1, 0, 1, 0] and dev.shows[1] == cycle
+
+
+@pytest.mark.parametrize("rig", [Claiming], indirect=True)
+def test_a_live_effect_isnt_written_over_by_the_lights_sent_again(rig, monkeypatch):
+    monkeypatch.setattr(state_module, "LIGHTS_AGAIN_MS", (200, 400))
+    s, dev = rig.state, rig.dev
+    rig.turn_on(s.add_computer_profile(in_red()))
+    assert s._again_timer.isActive()
+    s.live_leds = True  # as LiveLighting says while a live effect or a rule's lighting shows
+    dev.log.clear()
+    rig.settle(lambda: not s._again_timer.isActive() and not s._led_timer.isActive() and not s._again_left)
+    assert led_writes(dev) == []
+
+
+@pytest.mark.parametrize("rig", [Claiming], indirect=True)
+def test_lights_arent_sent_again_once_the_profile_is_off_or_the_app_quits(rig, monkeypatch):
+    monkeypatch.setattr(state_module, "LIGHTS_AGAIN_MS", (150, 300))
+    s, dev, red = rig.state, rig.dev, LedEffect.fixed((255, 0, 0))
+    key = s.add_computer_profile(in_red())
+    rig.turn_on(key)
+    s.leave_computer()
+    rig.settle(lambda: not s._again_timer.isActive() and not s._led_timer.isActive())
+    rig.pump(0.35)
+    assert dev.mode == MODE_ONBOARD and not dev.claimed and not s._again_left
+    assert red not in dev.leds.values()  # the slot's own lights, which were put back
+    rig.turn_on(key)
+    assert s._again_timer.isActive()
+    dev.log.clear()
+    rig.stop()
+    rig.pump(0.35)
+    assert dev.mode == MODE_ONBOARD and not dev.claimed and led_writes(dev) == []
+    rig.start()  # for the fixture to stop
+
+
+@pytest.mark.parametrize("rig", [Claiming], indirect=True)
+def test_lights_sent_again_wait_for_a_button_to_be_let_go(rig, monkeypatch):
+    """Nobody knows what a write to the lights does to a drag, so none is sent during one."""
+    monkeypatch.setattr(state_module, "LIGHTS_AGAIN_MS", (150, 250))
+    monkeypatch.setattr(state_module, "LIGHTS_HELD_MS", 20)
+    s, dev, red = rig.state, rig.dev, LedEffect.fixed((255, 0, 0))
+    rig.turn_on(s.add_computer_profile(in_red()))
+    rig.button(LEFT, True)  # the Button Spy tells the app, as for every button in host mode
+    rig.pump(0.5)
+    assert led_writes(dev) == [0, 1] and dev.shows == {1: red} and s._again_timer.isActive()
+    rig.button(LEFT, False)
+    rig.settle(lambda: not s._again_timer.isActive() and not s._led_timer.isActive() and not s._again_left)
+    assert led_writes(dev) == [0, 1, 0, 1, 0, 1] and dev.shows == {0: red, 1: red}
+
+
+def test_a_mouse_that_needs_no_claim_gets_its_lights_once(rig, monkeypatch):
+    """A HERO's lights (0x8070) are set without a claim: nothing about them changes."""
+    monkeypatch.setattr(state_module, "LIGHTS_AGAIN_MS", (20, 40))
+    rig.turn_on(rig.state.add_computer_profile(in_red()))
+    rig.pump(0.1)
+    assert led_writes(rig.dev) == [0, 1] and not rig.state._again_timer.isActive()
+
+
+def test_lights_the_mouse_refuses_are_named_on_stderr(capsys):
+    """They used to be skipped without a word, which left nothing to go by when the lights stayed on."""
+    dev = HostG502()
+    dev.fail["led"] = HidppError(0x05, 9, 1)
+    hostmode.enter(dev, SETUP)
+    assert dev.mode == MODE_HOST and dev.dpi == 1600
+    assert "lights of zone 0 weren't set" in capsys.readouterr().err
+    dev.fail["led"] = HidppError(0x09, 0xFF, 0, receiver=True)  # asleep: the next request says so
+    hostmode.enter(dev, SETUP)
+    assert capsys.readouterr().err == ""
+
+
 def test_an_edit_while_the_mouse_is_switching_isnt_lost(rig):
     key = rig.add(buttons={G4: Key(0, A)})
     rig.state.activate(key)  # on its way: its level 1 (1600) is asked for

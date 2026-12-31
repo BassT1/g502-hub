@@ -84,8 +84,11 @@ def enter(dev, setup, before=None, mapped=lambda mapping: None, held=lambda: 0):
             if old.get(zone) != effect:
                 try:
                     dev.set_led(zone, effect, persistence=0)
-                except (HidppError, ValueError):
+                except ValueError:
                     pass  # an effect this mouse doesn't have: the buttons and DPI matter more
+                except HidppError as e:
+                    if not e.receiver:  # else it's asleep, and the next request says so
+                        print(f"g502hub: the lights of zone {zone} weren't set: {e}", file=sys.stderr)
 
 
 def show_level(dev, level):

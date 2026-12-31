@@ -7,13 +7,14 @@ import fcntl
 import functools
 import glob
 import os
+import sys
 import tempfile
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 
 from . import onboard
-from .hidpp import CORDED, ERR_BUSY, ERR_HARDWARE, Hidpp, HidppError, hidpp_nodes, phys_index
+from .hidpp import CORDED, ERR_BUSY, ERR_HARDWARE, ERR_NOT_ALLOWED, Hidpp, HidppError, hidpp_nodes, phys_index
 
 VID = 0x046D
 HERO_POSITIONS = tuple(range(11))
@@ -388,6 +389,8 @@ class G502:
     unit = None  # what tells this mouse from any other, once firmware() was read; None if it doesn't say
 
     _rgb_claimed = False  # 0x8071: whether we hold the lights (it refuses writes otherwise)
+    rgb_claims = 0  # ... and how many times this connection claimed them
+    rgb_refusals = 0  # ... and how many times the mouse refused a write to them all the same
     _button_count = None  # 0x8110's, read once
     _dpi_light = None  # 0x1300: which light shows the DPI level, read once; -1: none does
     dpi_lights_ours = False  # whether the mouse leaves them to us now
@@ -858,8 +861,20 @@ class G502:
             # [zone, effectIdx, p0..p9, 0x01], the exact 13-byte write Solaar sends (the trailing
             # 0x01 is not the 0x8070 persistence byte). Its parameter offsets differ from the
             # profile's 0x8070 layout — see _rgb8071_params. `persistence` has no 0x8071 equivalent.
-            params = _rgb8071_params(effect)
-            self._call(RGB_EFFECTS, 1, bytes([z.index, z.effects[effect.effect]]) + params + b"\x01")
+            write = bytes([z.index, z.effects[effect.effect]]) + _rgb8071_params(effect) + b"\x01"
+            try:
+                self._call(RGB_EFFECTS, 1, write)
+            except HidppError as e:
+                if not e.means(ERR_NOT_ALLOWED):
+                    raise
+                # The firmware has the lights after all: the claim came too early for it, or the mouse
+                # or another program took them back without this connection hearing of it. Once more
+                self.rgb_refusals += 1
+                if self.rgb_refusals == 1:  # a live effect would say so thirty times a second
+                    print("g502hub: the mouse refused its lights; claiming them again", file=sys.stderr)
+                self._rgb_claimed = False
+                self.set_led_software_control(True)
+                self._call(RGB_EFFECTS, 1, write)
             return
         params = effect.encode()[1:]
         if effect.effect == 0x01:
@@ -904,6 +919,7 @@ class G502:
             # leaves DPI, buttons and profile switching untouched (verified on c095).
             self._call(RGB_EFFECTS, 5, RGB_SW_ACTIVE if on else RGB_SW_RELEASE)
             self._rgb_claimed = bool(on)
+            self.rgb_claims += bool(on)
             return
         if fid == COLOR_LED_EFFECTS:
             self._call(COLOR_LED_EFFECTS, 8, [1, 1] if on else [0, 0])

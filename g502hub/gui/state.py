@@ -18,6 +18,16 @@ BATTERY_MS = 60_000
 # Another program may put the mouse back on its own profiles. The app takes it back, but gives up
 # after this many times in this long rather than fight over it, until the mouse has been away.
 TAKE_BACK_TIMES, TAKE_BACK_S = 3, 30.0
+# 0x8071 lights claimed for a computer profile are sent again this long after the claim: twice. Seen on a
+# G502 X PLUS with a profile whose lights are off: at some starts (two in two days, one of them after the
+# computer started) the lights stayed on until they were set again by hand, and nothing else ever sends
+# them again, since a switch between profiles with the same lights sends none. What the firmware does with
+# the first write isn't known. Solaar (1.1.20, settings_templates.py) sends its first frame after a claim
+# twice, because it "sometimes lands before the firmware has fully transitioned out of onboard mode".
+# The first is well past anything this firmware has been timed at (a profile reload takes 0.1 s,
+# docs/hardware-notes.md); the second is for a mouse that was still waking up, and leaves animations alone.
+LIGHTS_AGAIN_MS = (500, 4000)
+LIGHTS_HELD_MS = 250  # ... and while a button is down, they wait and look again this often
 
 
 class _Worker(QObject):
@@ -117,6 +127,7 @@ class MouseState(QObject):
     status = Signal(str, str)  # kind (busy, ok, error, info), text
     ledsSynced = Signal()  # an animated effect on the mouse restarted: led_epoch says when
     lightsReset = Signal()  # the mouse just showed its saved lighting again (a profile (re)loaded)
+    _lightsClaimed = Signal()  # from the device thread: 0x8071 lights were claimed for a computer profile
 
     def __init__(self):
         super().__init__()
@@ -197,6 +208,10 @@ class MouseState(QObject):
         self._poll_timer.timeout.connect(self._poll)
         self._led_timer = QTimer(self, singleShot=True, interval=40)
         self._led_timer.timeout.connect(self._send_led_preview)
+        self._again_timer = QTimer(self, singleShot=True)
+        self._again_timer.timeout.connect(self._lights_again)
+        self._again_left = []  # of LIGHTS_AGAIN_MS: the times still to come
+        self._lightsClaimed.connect(self._lights_claimed)
         self._dpi_timer = QTimer(self, singleShot=True, interval=40)
         self._dpi_timer.timeout.connect(self._send_dpi_preview)
         self._battery_timer = QTimer(self, interval=BATTERY_MS)
@@ -575,11 +590,14 @@ class MouseState(QObject):
         """On the device thread: put the mouse in host mode, or change how it's set there."""
         def mapped(mapping):
             self.playing = plan, mapping
+        claims = dev.rgb_claims
         try:
             hostmode.enter(dev, setup, before, mapped, self.held)
         except BaseException:
             self.playing = None
             raise
+        if setup.leds and dev.rgb_claims != claims:
+            self._lightsClaimed.emit()  # they are sent again in a moment (LIGHTS_AGAIN_MS)
 
     def fill_empty(self, slot):
         """Put the factory profile into an empty slot before it's used, so the mouse never runs garbage."""
@@ -1074,6 +1092,34 @@ class MouseState(QObject):
             if zone not in self._led_pending:  # a color being picked right now wins
                 self.preview_led(zone, effect)
 
+    def _lights_claimed(self):
+        self._again_left = list(LIGHTS_AGAIN_MS)
+        self._again_timer.start(self._again_left[0])
+
+    def _lights_again(self):
+        """A moment after 0x8071 lights were claimed for the computer profile: send its lights again, in
+        case the mouse didn't show the first write (LIGHTS_AGAIN_MS). In RAM like every preview, and not
+        while something live has the lights. The later time leaves a color cycle or breathing alone, which
+        would start over once more."""
+        if self._host is None:
+            self._again_left = []
+        if not self._again_left:
+            return
+        if self.held():
+            # A new button mapping ends a button that's down (hostmode.busy_buttons). Whether a write to
+            # the lights does too, nobody has seen: not during a drag
+            self._again_timer.start(LIGHTS_HELD_MS)
+            return
+        now, self._again_left = self._again_left[0], self._again_left[1:]
+        late = now != LIGHTS_AGAIN_MS[0]
+        for zone, effect in self._host_leds():
+            if late and effect.effect in (0x03, 0x0A):
+                continue
+            if zone not in self._led_pending:  # a color being picked right now wins
+                self.preview_led(zone, effect)
+        if self._again_left:
+            self._again_timer.start(self._again_left[0] - now)
+
     def _lights_started(self):
         """The computer profile's lights were just set: note when, so the picture keeps in step."""
         if not self.live_leds:
@@ -1137,6 +1183,7 @@ class MouseState(QObject):
     def shutdown(self):
         self._closing = True  # the first read may still end: no computer profile any more
         self._poll_timer.stop()
+        self._again_timer.stop()
         self.flush()
         if self._host is not None:
             self._host = self.playing = None

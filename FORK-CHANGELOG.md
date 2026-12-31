@@ -45,6 +45,7 @@ Upstream: the last two are reported with their fixes: dragging in [#43](https://
 - "Allow access" on a mouse that was read already leaves it as it is, instead of reading it again off its computer profile.
 - The first computer profile after each start of the app comes on two seconds sooner, and the window no longer stands still for that time. (Users in the `input` group never had this wait.)
 - A button with an icon shortens its label to the room beside the icon.
+- On a G502 X PLUS, a computer profile's lights are sent again half a second and four seconds after the app took the lights over, and a write the mouse refuses claims them once more. At some starts the lights of a profile that has them off stayed on until they were set by hand, and nothing sent them again. What the firmware does with the first write isn't known, so this is a likely cure, not a proven one. A refused write now leaves a line in the journal.
 - A file dragged into a window whose rule switches the profile no longer drops on the way. The mouse lets go of a held button when it gets a new button mapping (seen on a G502 X PLUS), so the mapping now waits until the button is let go. What the buttons do still changes at once.
 - Recording a key combination keeps its modifiers. The original stores Alt+Left as Left and Ctrl+W as W.
 

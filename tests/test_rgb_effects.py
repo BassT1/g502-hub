@@ -8,7 +8,10 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from g502hub import device, onboard
+from g502hub.hidpp import HidppError
 
 
 INFO = bytes.fromhex("ff 00 01 00 33 00 04 05").ljust(16, b"\0")
@@ -108,6 +111,66 @@ def test_set_led_claims_the_pipeline_on_the_first_write_only(monkeypatch):
     dev.hidpp.calls.clear()
     dev.set_led(0, onboard.LedEffect.fixed((7, 8, 9)))
     assert dev.hidpp.calls[0] == (9, 5, b"\x01\x03\x04")  # re-claim after a release
+
+
+CLAIM = (9, 5, b"\x01\x03\x04")
+DARK = (9, 1, bytes.fromhex("00 00" + " 00" * 10 + " 01"))
+
+
+def refusing(monkeypatch, writes, code=0x05):
+    """An X PLUS that refuses the next `writes` effects: with 0x05 while its firmware has the lights."""
+    class Refusing(RgbHidpp):
+        left = writes
+
+        def request(self, idx, fn, params=b"", **kw):
+            reply = super().request(idx, fn, params, **kw)
+            if (idx, fn) == (9, 1) and self.left:
+                self.left -= 1
+                raise HidppError(code, idx, fn)
+            return reply
+    monkeypatch.setattr(device, "Hidpp", Refusing)
+    dev = device.G502("/dev/hidraw5", 0xC095)
+    dev.led_zones()
+    dev.hidpp.calls.clear()
+    return dev
+
+
+def test_a_refused_write_claims_the_lights_again(monkeypatch, capsys):
+    """The claim came too early for the firmware, or the mouse took its lights back unheard."""
+    dev = refusing(monkeypatch, 1)
+    dev.set_led(0, onboard.LedEffect.off())
+    assert dev.hidpp.calls == [CLAIM, DARK, CLAIM, DARK]
+    assert (dev.rgb_claims, dev.rgb_refusals, dev._rgb_claimed) == (2, 1, True)
+    assert "refused its lights" in capsys.readouterr().err
+    # ... also long after this connection claimed them, and it says so only the first time
+    dev.hidpp.left = 1
+    dev.hidpp.calls.clear()
+    dev.set_led(0, onboard.LedEffect.off())
+    assert dev.hidpp.calls == [DARK, CLAIM, DARK] and (dev.rgb_claims, dev.rgb_refusals) == (3, 2)
+    assert capsys.readouterr().err == ""
+
+
+def test_lights_refused_a_second_time_are_given_up(monkeypatch):
+    dev = refusing(monkeypatch, 2)
+    with pytest.raises(HidppError):
+        dev.set_led(0, onboard.LedEffect.off())
+    assert dev.hidpp.calls == [CLAIM, DARK, CLAIM, DARK]
+
+
+def test_another_error_isnt_taken_for_lights_that_went_back(monkeypatch):
+    dev = refusing(monkeypatch, 1, code=0x02)
+    with pytest.raises(HidppError):
+        dev.set_led(0, onboard.LedEffect.off())
+    assert dev.hidpp.calls == [CLAIM, DARK] and dev.rgb_refusals == 0
+
+
+def test_claims_are_counted(monkeypatch):
+    dev = plus(monkeypatch)
+    dev.set_led_software_control(True)
+    dev.set_led_software_control(True)  # held already: not sent
+    dev.set_led_software_control(False)
+    dev.set_led_software_control(True)
+    assert dev.rgb_claims == 2
 
 
 def test_set_led_rejects_an_effect_the_zone_does_not_have(monkeypatch):
