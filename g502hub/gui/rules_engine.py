@@ -207,8 +207,9 @@ class RulesEngine(QObject):
             else:
                 s.by_rule = True  # nothing to switch, but it's the rule's from now on
         elif self._before is not None:
-            # Go back, unless the user moved to another profile meanwhile
-            if s.heading_key == self._ours:
+            # Go back, unless the user moved to another profile meanwhile, or it's the same one: turning
+            # that on again would put its DPI level back to the default
+            if s.heading_key == self._ours != self._before:
                 if isinstance(self._before, str) and s.computer_profile(self._before) is None:
                     s.leave_computer()  # it was deleted meanwhile
                 else:

@@ -1604,6 +1604,37 @@ def test_a_rule_leaves_the_users_own_choice_alone(rig, rules):
     assert rig.state.active_key == 3
 
 
+@pytest.mark.parametrize("on", ["a computer profile", "a slot"])
+def test_a_rule_for_the_profile_that_is_on_anyway(rig, rules, on):
+    """There's nothing to go back from when it ends: the DPI level stays where the user put it."""
+    s, dev = rig.state, rig.dev
+    key, other = rig.add("Desk") if on == "a computer profile" else 2, rig.add("Game")
+    rig.turn_on(key)
+    rules.rules = [Rule("Any", "game", "any", **{"slot" if key == 2 else "profile": key}),
+                   Rule("Two", "app", "firefox", profile=other)]
+
+    def level_up():
+        if key == 2:
+            dev.dpi_index = 2  # the mouse switches it itself
+            s._poll()
+        else:
+            s.dpi_button("up")
+        rig.settle()
+    rules.tick(GAME)
+    level_up()
+    assert (s.active_key, s.dpi_index) == (key, 2)
+    seen = []
+    s.activeChanged.connect(lambda: seen.append((s.active_key, s.dpi_index)))
+    rules.ended()
+    assert rules.active is None and seen == [] and (s.active_key, s.dpi_index) == (key, 2)
+    rules.tick(context.Context(app="firefox", title="", pid=None, game=None, media=()))
+    assert s.active_key == other
+    rules.tick(GAME)  # from one rule to the other: this one's is where the first would have gone back to
+    level_up()
+    rules.ended()
+    assert (s.active_key, s.dpi_index) == (key, 2)
+
+
 def test_a_rule_with_a_deleted_profile(rig, rules):
     mine, game = rig.add("Desk"), rig.add("Game")
     slot = rig.state.active_slot
