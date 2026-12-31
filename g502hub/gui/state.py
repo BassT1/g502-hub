@@ -164,6 +164,7 @@ class MouseState(QObject):
         self._heading_level = None  # and the DPI level it's to start on, if it's a computer profile
         self._switch = 0  # counts the switches asked for: only the last one's answer matters
         self.by_rule = False  # a rule had the last say on the profile, not the user (RulesEngine sets it too)
+        self._cut_off = False  # a switch to a slot failed, and no switch has worked since
         self._host = None  # the hostmode.HostSetup the mouse has, once the jobs on their way are done
         self._plan = None  # what its buttons do (computer.Plan)
         self._taken_back = []  # when the mouse had to be put back in host mode
@@ -604,6 +605,11 @@ class MouseState(QObject):
 
         def done(dpi_index, error):
             if error:
+                # The user's own computer profile, if this was to go over it, is looked up again at the next
+                # read. A rule's slot is tried again then too, but once: the mouse may refuse it each time
+                self._resumed = False
+                self.by_rule = self.by_rule and not self._cut_off
+                self._cut_off = True
                 if switch == self._switch:
                     self._heading = None
                     self.sync_leds()
@@ -611,6 +617,7 @@ class MouseState(QObject):
                 if host is not None:
                     self._start_over()
                 return
+            self._cut_off = False
             if switch != self._switch:
                 return  # switched again meanwhile: what came after decides
             self._heading = None
@@ -654,7 +661,7 @@ class MouseState(QObject):
         def done():
             if switch != self._switch:
                 return  # switched again meanwhile, or turned off: what came after decides
-            self._heading = None
+            self._heading, self._cut_off = None, False
             self.computer_id, self.active_slot, self.dpi_index = key, None, self._level(item.profile, index)
             self.activeChanged.emit()
             self.lightsReset.emit()

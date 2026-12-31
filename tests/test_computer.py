@@ -226,6 +226,8 @@ class HostG502(MemoryG502):
         return self.current if self.mode == MODE_ONBOARD else 0
 
     def set_current_profile(self, sector):
+        if self.gone:
+            raise OSError(19, "No such device")
         if self.mode != MODE_ONBOARD:
             raise HidppError(0x02, 12, 3)
         super().set_current_profile(sector)
@@ -1739,6 +1741,83 @@ def test_a_rule_doesnt_take_over_from_a_choice_made_since(rig, rules):
     assert rules.active is not None and rig.state.active_key == 2
     rules.ended()
     assert rig.state.active_key == 2
+
+
+@pytest.mark.parametrize("on", ["the user's", "another rule's"])
+def test_the_mouse_goes_away_as_a_rule_switches_it(rig, rules, on):
+    """Both come back with it: the rule's slot, and the user's own computer profile when the rule ends."""
+    s, dev, mine = rig.state, rig.dev, rig.add("Desk")
+    rig.turn_on(mine)
+    rules.rules = [Rule("Any", "game", "any", slot=3), Rule("Two", "app", "firefox", slot=2)]
+    if on == "another rule's":
+        rules.tick(context.Context(app="firefox", title="", pid=None, game=None, media=()))
+    dev.gone = True  # and no poll has noticed yet
+    assert s.connected
+    rules.tick(GAME)
+    away_and_back(rig, rules)
+    assert rules.active is not None and s.active_key == 3
+    rules.ended()
+    assert s.active_key == mine and dev.mode == MODE_HOST
+
+
+def test_the_mouse_goes_away_as_a_rule_switches_it_time_and_again(rig, rules):
+    """Each time counts for itself once a profile was on in between."""
+    s, dev, mine = rig.state, rig.dev, rig.add("Desk")
+    rig.turn_on(mine)
+    rules.rules = [Rule("Any", "game", "any", slot=3)]
+    for _ in range(3):
+        dev.gone = True
+        rules.tick(GAME)
+        rules.ended()  # over before the mouse is back
+        away_and_back(rig, rules)
+        assert s.active_key == mine
+    dev.gone = True
+    rules.tick(GAME)
+    away_and_back(rig, rules)
+    assert s.active_key == 3
+
+
+def test_the_mouse_goes_away_again_right_after_it_was_read(rig, rules):
+    """A profile given up counts as tried once it was on, or the rule's over it."""
+    s, dev, mine = rig.state, rig.dev, rig.add("Desk")
+    rig.turn_on(mine)
+    fight(rig)
+    rules.rules = [Rule("Any", "game", "any", slot=2), Rule("Two", "app", "firefox", slot=3)]
+    rules.tick(GAME)
+    dev.gone = True
+    s._poll()
+    rig.settle()
+    rules.tick(context.Context(app="firefox", title="", pid=None, game=None, media=()))
+    set_mode = dev.set_mode
+
+    def goes_away(mode):
+        dev.gone = mode == MODE_HOST
+        set_mode(mode)
+    dev.set_mode = goes_away
+    back_again(rig)
+    assert dev.gone and not s.connected
+    dev.set_mode = set_mode
+    away_and_back(rig, rules)
+    assert rules.active is not None and s.active_key == 3
+    rules.ended()
+    assert s.active_key == mine
+
+
+def test_a_slot_the_mouse_refuses_leaves_the_users_profile_on(rig, rules):
+    """The rule is tried once more after the mouse was read again, not over and over."""
+    s, dev, mine = rig.state, rig.dev, rig.add("Desk")
+    rig.turn_on(mine)
+    tries = []
+
+    def refuse(sector):
+        tries.append(sector)
+        raise device.HidppError(0x02, 12, 3)
+    dev.set_current_profile = refuse
+    rules.rules = [Rule("Any", "game", "any", slot=3)]
+    rules.tick(GAME)
+    assert tries == [3, 3] and s.active_key == mine and dev.mode == MODE_HOST
+    rules.ended()
+    assert s.active_key == mine and len(tries) == 2
 
 
 def test_a_rule_waits_for_the_mouse(rig, rules):
