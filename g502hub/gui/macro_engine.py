@@ -523,7 +523,9 @@ class MacroEngine(QObject):
                 player.let_go(_started_by(button))
             elif not player.unlatch(_started_by(button)):  # the second press of a toggled key ends it
                 if button < len(mapping) and not mapping[button]:  # otherwise the mouse sends it
-                    self._press(player, plan, 1 if new & plan.gshift else 0, button)
+                    # A G-Shift button the mouse sends something else for until its new mapping isn't one yet
+                    gshift = new & plan.gshift & ~hostmode.busy_buttons(mapping, mapping)
+                    self._press(player, plan, 1 if gshift else 0, button)
         # Left and right click are the app's only while G-Shift is held and they have an action there. And
         # a switch of profiles while a button was held left the mouse its last mapping
         wanted = plan.wanted(new)

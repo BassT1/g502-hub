@@ -1390,6 +1390,22 @@ def test_a_button_that_changes_does_one_thing_until_the_mapping_is_sent(rig, two
     assert dev.sent == [(4, True), (4, False)] and keys.keys == []
 
 
+def test_a_button_the_mouse_still_sends_isnt_gshift_yet(rig, two):
+    rig.turn_on(two.back)
+    rig.button(LEFT, True)
+    rig.turn_on(rig.add("Shifts", {G4: Key(0, A), G5: special("gshift")}, gshift={G4: Key(0, B)}))
+    rig.button(G5, True)
+    rig.tap(G4)
+    rig.button(LEFT, False)
+    rig.tap(G4)  # G5 is down all along: it stays what it began as
+    assert rig.dev.sent[1:] == [(4, True), (1, False)] and rig.uinput.keys == [(KEY_A, 1), (KEY_A, 0)] * 2
+    rig.button(G5, False)
+    rig.uinput.log.clear()
+    rig.button(G5, True)
+    rig.tap(G4)
+    assert rig.dev.sent[3:] == [(4, False)] and rig.uinput.keys == [(KEY_B, 1), (KEY_B, 0)]
+
+
 @pytest.mark.parametrize("on", ["back", "closes"])
 def test_a_button_held_over_the_switch_ends_with_whoever_it_began_with(rig, two, on):
     """Held alone, it's let go before the mapping changes, though the app plays the next profile already."""
