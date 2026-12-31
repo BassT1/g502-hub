@@ -45,6 +45,8 @@ Upstream: the first two are named in [#41](https://github.com/Ahmedxsaad/g502-hu
 - "Allow access" on a mouse that was read already leaves it as it is, instead of reading it again off its computer profile.
 - The first computer profile after each start of the app comes on two seconds sooner, and the window no longer stands still for that time. (Users in the `input` group never had this wait.)
 - A button with an icon shortens its label to the room beside the icon.
+- A file dragged into a window whose rule switches the profile no longer drops on the way. The mouse lets go of a held button when it gets a new button mapping (seen on a G502 X PLUS), so the mapping now waits until the button is let go. What the buttons do still changes at once.
+- Recording a key combination keeps its modifiers. The original stores Alt+Left as Left and Ctrl+W as W.
 
 ## Sleep, wake and start
 
