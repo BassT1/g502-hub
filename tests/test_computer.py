@@ -1677,6 +1677,27 @@ def test_a_rule_keeps_its_profile_after_one_was_given_up(rig, rules, given_up, b
     assert rules.active is None and s.active_key == mine
 
 
+@pytest.mark.parametrize("included", [True, False])
+def test_quitting_while_the_mouse_comes_back_leaves_it_as_it_is(rig, rules, included):
+    """The answer comes while it's quitting: too late for the rule that's on, whose slot would even be
+    written to the mouse's memory if it isn't included."""
+    dev = rig.dev
+    rig.turn_on(rig.add("Desk"))
+    rig.state.set_slot_enabled(3, included)
+    fight(rig)
+    rules.rules = [Rule("Any", "game", "any", slot=2), Rule("Two", "app", "firefox", slot=3)]
+    rules.tick(GAME)
+    dev.gone = True
+    rig.state._poll()
+    rig.settle()
+    # The second one takes over while the mouse is away
+    rules.tick(context.Context(app="firefox", title="", pid=None, game=None, media=()))
+    writes, dev.gone = list(dev.writes), False
+    rig.state.load()
+    rig.stop()
+    assert dev.current == 2 and dev.mode == MODE_ONBOARD and dev.writes == writes
+
+
 def test_a_rule_doesnt_take_over_from_a_choice_made_since(rig, rules):
     game = rig.add("Game")
     rules.rules = [Rule("Any", "game", "any", profile=game)]

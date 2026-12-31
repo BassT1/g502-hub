@@ -581,8 +581,8 @@ class MouseState(QObject):
         if isinstance(slot, str):
             self._activate_computer(slot, remember)
             return
-        if not 1 <= slot <= len(self.directory.entries):
-            return  # a rule made for a mouse with more slots
+        if self._closing or not 1 <= slot <= len(self.directory.entries):
+            return  # the app is quitting, or a rule made for a mouse with more slots
         self.fill_empty(slot)
         self.flush()
         if not self.directory.entries[slot - 1].enabled:
