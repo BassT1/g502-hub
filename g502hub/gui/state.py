@@ -116,6 +116,9 @@ class MouseState(QObject):
     batteryChanged = Signal()
     status = Signal(str, str)  # kind (busy, ok, error, info), text
     ledsSynced = Signal()  # an animated effect on the mouse restarted: led_epoch says when
+    # The mouse was read for the first time, or for the first time since a computer profile was given up,
+    # and the one the user last chose is being turned on again, if there is one
+    resumed = Signal()
     lightsReset = Signal()  # the mouse just showed its saved lighting again (a profile (re)loaded)
 
     def __init__(self):
@@ -279,6 +282,7 @@ class MouseState(QObject):
             setattr(self, key, data[key])
         self._factory_of = data["factory_of"]
         self.active_slot = self.slot_of(data["active"])
+        looked_up = self._resumed
         resume, was = self.active_key_wanted(), self.computer_id
         self.computer_id = None  # the mouse is on its own profile now
         self._heading = None
@@ -296,6 +300,8 @@ class MouseState(QObject):
                          if data["copied"] else self.tr("Ready"))
         if resume is not None and self.computer_profile(resume) is not None:
             self._activate_computer(resume, remember=False, level=level if resume == was else None)
+        if self._resumed and not looked_up:
+            self.resumed.emit()
 
     def active_key_wanted(self):
         """The computer profile to go back to after a (re)connection, or None: the one that was on,

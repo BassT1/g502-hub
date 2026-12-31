@@ -1656,6 +1656,39 @@ def test_a_profile_picked_after_one_was_given_up_settles_it(rig, rules):
     assert rig.state.active_key == other
 
 
+@pytest.mark.parametrize("given_up, before", [("the user's", "Desk"), ("the rule's", "Desk"), ("the rule's", 2)])
+def test_a_rule_keeps_its_profile_after_one_was_given_up(rig, rules, given_up, before):
+    """The first return after that is like the app's start: the user's own profile, and over it the rule's."""
+    s, game = rig.state, rig.add("Game")
+    mine = rig.add(before) if before == "Desk" else before
+    rig.turn_on(mine)
+    wants = 3 if given_up == "the user's" else game  # a slot, so that no computer profile is on
+    rules.rules = [Rule("Any", "game", "any", **{"slot" if wants == 3 else "profile": wants})]
+    if given_up == "the rule's":
+        rules.tick(GAME)
+    assert fight(rig) and s.computer_id is None
+    rules.tick(GAME)
+    seen = []
+    s.activeChanged.connect(lambda: seen.append(s.active_key))
+    away_and_back(rig, rules)
+    assert rules.active is not None and s.active_key == wants
+    assert seen == [wants]  # no popup for the user's own on the way
+    rules.ended()
+    assert rules.active is None and s.active_key == mine
+
+
+def test_a_rule_doesnt_take_over_from_a_choice_made_since(rig, rules):
+    game = rig.add("Game")
+    rules.rules = [Rule("Any", "game", "any", profile=game)]
+    rules.tick(GAME)
+    fight(rig)
+    rig.turn_on(2)
+    away_and_back(rig, rules)
+    assert rules.active is not None and rig.state.active_key == 2
+    rules.ended()
+    assert rig.state.active_key == 2
+
+
 def test_a_rule_waits_for_the_mouse(rig, rules):
     key = rig.add("Game")
     rules.rules = [Rule("Any", "game", "any", profile=key)]

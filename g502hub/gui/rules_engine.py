@@ -53,6 +53,7 @@ class RulesEngine(QObject):
         self._ours = None  # the profile that rule switched to
         self._waiting = False  # there's a profile to switch to or go back to, but the mouse isn't there
         self._gone_since = None  # when the active rule stopped matching (it ends after its grace)
+        state.resumed.connect(self._show_over)
         self._timer = QTimer(self, interval=TICK_MS)
         self._timer.timeout.connect(self._tick)
         # One more look the moment a game, app or window rule's wait is over, so that it ends then
@@ -211,6 +212,12 @@ class RulesEngine(QObject):
                 else:
                     s.activate(self._before, remember=False)
             self._before = None
+
+    def _show_over(self):
+        """The user's own profile is on again: the rule that's on shows its profile over it."""
+        if self.active is not None:
+            self._before = None  # what's on now, not the slot the mouse was left on
+            self._show_profile(self.active)
 
     def _switch(self, rule):
         before, self.active = self.active, rule
