@@ -116,9 +116,6 @@ class MouseState(QObject):
     batteryChanged = Signal()
     status = Signal(str, str)  # kind (busy, ok, error, info), text
     ledsSynced = Signal()  # an animated effect on the mouse restarted: led_epoch says when
-    # The mouse was read for the first time, or for the first time since a computer profile was given up,
-    # and the one the user last chose is being turned on again, if there is one
-    resumed = Signal()
     lightsReset = Signal()  # the mouse just showed its saved lighting again (a profile (re)loaded)
 
     def __init__(self):
@@ -157,6 +154,9 @@ class MouseState(QObject):
         # toggle on a button (key, layer, button), as a computer.action()
         self.ready_to_play = lambda: None
         self.app_action = lambda key, layer, button: None
+        # Set by RulesEngine: called once the user's own profile was looked up again (the mouse was read for
+        # the first time, or for the first time since one was given up). The rule that's on goes over it
+        self.resumed = lambda: None
         # (computer.Plan, button mapping) while the mouse leaves buttons to the app, else None. Set on the
         # device thread as soon as the mouse has it, and read on the Button Spy's.
         self.playing = None
@@ -301,7 +301,7 @@ class MouseState(QObject):
         if resume is not None and self.computer_profile(resume) is not None:
             self._activate_computer(resume, remember=False, level=level if resume == was else None)
         if self._resumed and not looked_up:
-            self.resumed.emit()
+            self.resumed()
 
     def active_key_wanted(self):
         """The computer profile to go back to after a (re)connection, or None: the one that was on,
