@@ -142,6 +142,10 @@ def test_a_recorded_key_keeps_its_modifiers(record, codes, combo):
     assert record(KEY_W) == ([(0, 26)], False)  # and the next one doesn't get them
 
 
+def test_a_modifier_let_go_before_the_key_isnt_recorded(record):
+    assert record(CTRL, SHIFT, -SHIFT, KEY_W) == ([(1, 26)], False)
+
+
 def test_recording_a_key_or_a_modifier_alone_and_giving_up(record):
     assert record(KEY_LEFT) == ([(0, 80)], False)
     assert record(SHIFT) == ([], True)  # there may be more to come
