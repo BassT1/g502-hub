@@ -2,7 +2,7 @@
 
 A personal fork of [G502 Hub](https://github.com/Ahmedxsaad/g502-hub) by Ahmedxsaad. The branch `meins` holds the changes below on top of release 1.0.0. The branch `main` is the original, untouched.
 
-The memory fixes are on offer to the original, the rest isn't yet. The line under each heading says where that group stands there.
+The memory fixes are on offer to the original, and two bugs are reported there with their fixes. The rest isn't yet. The line under each heading says where that group stands there.
 
 ## Features
 
@@ -15,7 +15,7 @@ Upstream: named in [#41](https://github.com/Ahmedxsaad/g502-hub/issues/41), not 
 
 ## Memory
 
-Upstream: offered in [#41](https://github.com/Ahmedxsaad/g502-hub/issues/41), which has the measurements. In a test setup, in the tray after the window was used maximised on a 4K screen, the original holds about 250 MB and this fork about 83 MB.
+Upstream: offered in [#41](https://github.com/Ahmedxsaad/g502-hub/issues/41), which has the measurements. The first part, the file left open and the tray icon, is pull request [#42](https://github.com/Ahmedxsaad/g502-hub/pull/42). In a test setup, in the tray after the window was used maximised on a 4K screen, the original holds about 250 MB and this fork about 83 MB.
 
 - Closed to the tray, the window gives back its buffers and its large pictures, and makes them again when it opens.
 - After that, the freed memory is handed back to the system too (with glibc).
@@ -38,7 +38,7 @@ Upstream: not offered yet.
 
 ## Fixes
 
-Upstream: the first two are named in [#41](https://github.com/Ahmedxsaad/g502-hub/issues/41), the others not yet. None is offered yet.
+Upstream: the last two are reported with their fixes: dragging in [#43](https://github.com/Ahmedxsaad/g502-hub/issues/43) with pull request [#45](https://github.com/Ahmedxsaad/g502-hub/pull/45), the key recorder in pull request [#44](https://github.com/Ahmedxsaad/g502-hub/pull/44). The first two are named in [#41](https://github.com/Ahmedxsaad/g502-hub/issues/41), the rest not yet.
 
 - After KWin restarts, the app sees the window in front again. While KWin is gone, an app's profile ends instead of staying on.
 - A save doesn't replace a settings file that couldn't be read just then, which lost every rule and macro.
