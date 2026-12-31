@@ -1616,6 +1616,46 @@ def test_a_rule_with_a_deleted_profile(rig, rules):
     assert rules.active is not None and rig.state.active_key == slot
 
 
+def away_and_back(rig, rules):
+    """The mouse sleeps and wakes while the same thing stays in front."""
+    rig.dev.gone = True
+    rig.state._poll()
+    rig.settle()
+    rules.tick(rules.context)
+    back_again(rig)
+    rules.tick(rules.context)
+
+
+def test_a_rule_on_when_the_mouse_comes_back_doesnt_use_up_the_retry(rig, rules):
+    """The rule's computer profile is the one to go back to then; the user's own is still to be tried."""
+    s, slot = rig.state, rig.state.active_slot
+    mine, game = rig.add("Desk"), rig.add("Game")
+    rig.turn_on(mine)
+    fight(rig)
+    rules.rules = [Rule("Any", "game", "any", profile=game)]
+    rules.tick(GAME)
+    away_and_back(rig, rules)
+    assert s.active_key == game
+    rules.ended()
+    assert s.active_key == slot and settings.load()["computer_profile"] == mine
+    away_and_back(rig, rules)
+    assert s.active_key == mine and rig.dev.mode == MODE_HOST
+
+
+def test_a_profile_picked_after_one_was_given_up_settles_it(rig, rules):
+    """From then on nothing is left to try again, so what a rule turned on stays on."""
+    mine, other = rig.add("Desk"), rig.add("Other")
+    rig.turn_on(mine)
+    fight(rig)
+    rig.turn_on(other)
+    rules.rules = [Rule("Any", "game", "any", slot=2)]
+    rules.tick(GAME)
+    away_and_back(rig, rules)
+    assert rig.state.active_key == 2
+    rules.ended()
+    assert rig.state.active_key == other
+
+
 def test_a_rule_waits_for_the_mouse(rig, rules):
     key = rig.add("Game")
     rules.rules = [Rule("Any", "game", "any", profile=key)]

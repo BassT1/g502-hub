@@ -290,11 +290,11 @@ class MouseState(QObject):
 
     def active_key_wanted(self):
         """The computer profile to go back to after a (re)connection, or None: the one that was on,
-        or on the app's first connection the one it was closed with."""
-        first, self._resumed = not self._resumed, True
+        or on the app's first connection the one it was closed with (or, if another program made the
+        app give it up, on the next one)."""
         key = self._heading or self.computer_id
-        if first and key is None:
-            key = settings.load().get("computer_profile")
+        if key is None and not self._resumed:  # while a rule's is on, the user's own stays to be tried
+            key, self._resumed = settings.load().get("computer_profile"), True
         return key if isinstance(key, str) else None
 
     def _fell_asleep(self, model):
@@ -741,6 +741,7 @@ class MouseState(QObject):
         self.bridge.call(job, done)
 
     def _remember_computer(self, key):
+        self._resumed = True  # chosen or turned off just now: nothing from before is left to try again
         try:
             if settings.load().get("computer_profile") != key:
                 settings.update(computer_profile=key)
