@@ -154,8 +154,8 @@ class MouseState(QObject):
         # toggle on a button (key, layer, button), as a computer.action()
         self.ready_to_play = lambda: None
         self.app_action = lambda key, layer, button: None
-        # Set by RulesEngine: called once the user's own profile was looked up again (the mouse was read for
-        # the first time, or for the first time since one was given up). The rule that's on goes over it
+        # Set by RulesEngine: called once the user's own profile was looked up again, at the first return
+        # after one was given up, if a rule had the last say before that. The rule that's on goes over it
         self.resumed = lambda: None
         # (computer.Plan, button mapping) while the mouse leaves buttons to the app, else None. Set on the
         # device thread as soon as the mouse has it, and read on the Button Spy's.
@@ -163,6 +163,7 @@ class MouseState(QObject):
         self._heading = None  # the key activate() was last asked for, until the mouse is on it
         self._heading_level = None  # and the DPI level it's to start on, if it's a computer profile
         self._switch = 0  # counts the switches asked for: only the last one's answer matters
+        self.by_rule = False  # a rule had the last say on the profile, not the user (RulesEngine sets it too)
         self._host = None  # the hostmode.HostSetup the mouse has, once the jobs on their way are done
         self._plan = None  # what its buttons do (computer.Plan)
         self._taken_back = []  # when the mouse had to be put back in host mode
@@ -300,7 +301,7 @@ class MouseState(QObject):
                          if data["copied"] else self.tr("Ready"))
         if resume is not None and self.computer_profile(resume) is not None:
             self._activate_computer(resume, remember=False, level=level if resume == was else None)
-        if self._resumed and not looked_up:
+        if self._resumed and not looked_up and self.by_rule:
             self.resumed()
 
     def active_key_wanted(self):
@@ -578,6 +579,7 @@ class MouseState(QObject):
     def activate(self, slot, remember=True):
         """Switch to a profile: a slot, or a computer profile's id. remember: a choice of the user's
         (rather than a rule's), so a computer profile comes back the next time the app starts."""
+        self.by_rule = not remember
         if isinstance(slot, str):
             self._activate_computer(slot, remember)
             return

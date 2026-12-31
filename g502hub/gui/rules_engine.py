@@ -204,6 +204,8 @@ class RulesEngine(QObject):
             self._ours = target
             if s.heading_key != target:
                 s.activate(target, remember=False)
+            else:
+                s.by_rule = True  # nothing to switch, but it's the rule's from now on
         elif self._before is not None:
             # Go back, unless the user moved to another profile meanwhile
             if s.heading_key == self._ours:

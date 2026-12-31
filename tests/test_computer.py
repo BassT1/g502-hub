@@ -1677,6 +1677,37 @@ def test_a_rule_keeps_its_profile_after_one_was_given_up(rig, rules, given_up, b
     assert rules.active is None and s.active_key == mine
 
 
+def test_a_profile_picked_over_a_rule_comes_back_after_it_was_given_up(rig, rules):
+    """The rule was on already and the user moved away from its profile: it leaves theirs alone until it ends,
+    as it does after any other sleep."""
+    rig.turn_on(rig.add("Desk"))
+    rules.rules = [Rule("Any", "game", "any", profile=rig.add("Game")), Rule("Two", "app", "firefox", slot=3)]
+    rules.tick(GAME)
+    other = rig.add("Other")
+    rig.turn_on(other)
+    away_and_back(rig, rules)
+    assert rig.state.active_key == other
+    fight(rig)
+    for _ in range(2):
+        away_and_back(rig, rules)
+        assert rules.active is not None and rig.state.active_key == other
+
+
+@pytest.mark.parametrize("slot", [1, 3])  # the mouse is on the first one already
+def test_a_rule_that_came_on_since_a_profile_was_given_up_keeps_its_own(rig, rules, slot):
+    s, dev, other = rig.state, rig.dev, rig.add("Other")
+    rules.rules = [Rule("Any", "game", "any", profile=rig.add("Game")), Rule("Two", "app", "firefox", slot=slot)]
+    rules.tick(GAME)
+    rig.turn_on(other)
+    fight(rig)
+    assert s.active_key == 1
+    rules.tick(context.Context(app="firefox", title="", pid=None, game=None, media=()))
+    away_and_back(rig, rules)
+    assert s.active_key == slot
+    rules.ended()
+    assert s.active_key == other
+
+
 @pytest.mark.parametrize("included", [True, False])
 def test_quitting_while_the_mouse_comes_back_leaves_it_as_it_is(rig, rules, included):
     """The answer comes while it's quitting: too late for the rule that's on, whose slot would even be
